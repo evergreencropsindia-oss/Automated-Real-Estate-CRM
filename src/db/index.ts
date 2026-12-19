@@ -7,19 +7,30 @@ const globalForDb = globalThis as typeof globalThis & {
   __arenaNextJsPostgresqlPool?: Pool;
 };
 
-export const pool: Pool | null = databaseUrl
+const rawPool = databaseUrl
   ? (globalForDb.__arenaNextJsPostgresqlPool ??
     new Pool({
       connectionString: databaseUrl,
     }))
   : null;
 
-if (pool && process.env.NODE_ENV !== "production") {
-  globalForDb.__arenaNextJsPostgresqlPool = pool;
+if (rawPool && process.env.NODE_ENV !== "production") {
+  globalForDb.__arenaNextJsPostgresqlPool = rawPool;
 }
 
-export const db = pool
-  ? drizzle(pool)
+export const pool: Pool =
+  rawPool ??
+  (new Proxy(
+    {},
+    {
+      get() {
+        throw new Error("DATABASE_URL is required");
+      },
+    },
+  ) as Pool);
+
+export const db = rawPool
+  ? drizzle(rawPool)
   : (new Proxy(
       {},
       {
