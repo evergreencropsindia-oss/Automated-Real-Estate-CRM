@@ -522,7 +522,12 @@ async function seed() {
     }
   });
 }
+import { loadWorkspaceFromSheets } from "@/lib/sheets-workspace";
+
 export async function loadWorkspace(memberId?: number): Promise<Workspace> {
+  if (!process.env.DATABASE_URL) {
+    return loadWorkspaceFromSheets(memberId);
+  }
   await ensureWorkspace();
   const team = (await db.select().from(members).orderBy(members.id)).map((m) => ({ ...m, passwordHash: m.passwordHash ? "set" : "" }));
   const currentMember = team.find((m) => m.id === memberId) || team[0];
