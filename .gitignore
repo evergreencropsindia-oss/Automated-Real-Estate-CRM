@@ -1,0 +1,22 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# Next.js
+/.next/
+/out/
+
+# Production
+/build
+
+# Environment & Secrets
+.env
+.env*.local
+estateflow-crm-*.json
+
+# Misc
+.DS_Store
+*.pem
+.tmp-swap.py
+npm-debug.log*

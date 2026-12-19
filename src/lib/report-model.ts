@@ -1,0 +1,28 @@
+export const REPORT_PERIODS = ["This month", "Last month", "This quarter", "Last quarter", "Last 30 days", "Last 90 days", "This year", "All time"] as const;
+export type ReportPeriod = (typeof REPORT_PERIODS)[number];
+export type ReportScope = { period: ReportPeriod; developerId?: number; ownerId?: number; source?: string; q?: string };
+export type Kpi = { key: string; label: string; value: number; prev: number | null; format: "count" | "money" | "percent" | "days"; hint: string; goodWhenUp?: boolean };
+export type TrendPoint = { label: string; leads: number; bookings: number; saleValue: number; invoiced: number; collected: number };
+export type FunnelStep = { stage: string; count: number; share: number; stepConversion: number };
+export type ForecastRow = { stage: string; count: number; value: number; probability: number; weighted: number };
+export type AgingRow = { bucket: string; count: number; amount: number };
+export type SourceRow = { source: string; leads: number; qualified: number; visits: number; closed: number; conversion: number; bookings: number; saleValue: number; share: number };
+export type DeveloperRow = { id: number; name: string; projects: number; units: number; sold: number; sellThrough: number; inventoryValue: number; saleValue: number; commission: number; invoiced: number; received: number; outstanding: number; uninvoiced: number; activeRate: string };
+export type ProjectRow = { key: string; project: string; developer: string; units: number; sold: number; available: number; minPrice: number; maxPrice: number; visits: number; quotes: number; accepted: number; sellThrough: number; saleValue: number; leads: number };
+export type CommissionRow = { key: string; developer: string; scope: string; rate: string; basis: string; trigger: string; bookings: number; saleValue: number; commission: number; gst: number; total: number; invoiced: number; received: number; uninvoiced: number };
+export type UserRow = { id: number; name: string; role: string; color: string; clients: number; leads: number; qualified: number; visits: number; closed: number; conversion: number; bookings: number; saleValue: number; target: number; attainment: number | null; collected: number; tasksDone: number; tasksOpen: number; overdue: number; stale: number };
+export type InventoryRow = { id: number; project: string; developer: string; location: string; type: string; price: number; status: string; leads: number; visits: number; quotes: number; daysListed: number };
+export type LoanRow = { stage: string; count: number; amount: number };
+export type TaskRow = { assignee: string; pending: number; inProgress: number; completed: number; overdue: number; completion: number };
+export type ReraRow = { district: string; projects: number; recent: number; leads: number; conversion: number };
+export type QuoteRow = { status: string; count: number; value: number; saleValue: number };
+export type StaleLead = { id: number; name: string; owner: string; stage: string; days: number; source: string; budget: number };
+export type ReportPayload = {
+  generatedAt: string; scope: ReportScope; previousLabel: string | null; kpis: Kpi[]; trend: TrendPoint[];
+  funnel: FunnelStep[]; forecast: ForecastRow[]; forecastCommission: number; leadAging: AgingRow[]; staleLeads: StaleLead[];
+  sources: SourceRow[]; developers: DeveloperRow[]; projects: ProjectRow[]; commission: CommissionRow[];
+  collections: { invoiced: number; collected: number; outstanding: number; overdue: number; dso: number; collectionRate: number; aging: AgingRow[]; byMode: { mode: string; amount: number; count: number }[]; debtors: { party: string; kind: string; amount: number; oldest: number }[] };
+  users: UserRow[]; inventory: InventoryRow[]; loans: { cases: number; requested: number; sanctionRate: number; disbursed: number; stages: LoanRow[] };
+  tasks: TaskRow[]; rera: ReraRow[]; quotations: QuoteRow[]; quoteToInvoice: number;
+  insights: string[];
+};

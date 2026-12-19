@@ -1,0 +1,140 @@
+/* EstateFlow motion system — smooth, subtle, and reduced-motion safe */
+@keyframes ef-fade-up{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes ef-fade-in{from{opacity:0}to{opacity:1}}
+@keyframes ef-scale-in{from{opacity:0;transform:scale(.94) translateY(6px)}to{opacity:1;transform:none}}
+@keyframes ef-slide-left{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
+@keyframes ef-grow-y{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+@keyframes ef-grow-x{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+@keyframes ef-sweep{from{transform:rotate(-90deg)}to{transform:rotate(0)}}
+@keyframes ef-count{0%{opacity:0;transform:translateY(8px)}60%{opacity:1}100%{opacity:1;transform:none}}
+@keyframes ef-pulse-ring{0%{box-shadow:0 0 0 0 rgba(22,122,84,.28)}70%{box-shadow:0 0 0 9px rgba(22,122,84,0)}100%{box-shadow:0 0 0 0 rgba(22,122,84,0)}}
+@keyframes ef-shimmer{0%{background-position:-420px 0}100%{background-position:420px 0}}
+@keyframes ef-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-7px)}}
+@keyframes ef-dash{from{stroke-dashoffset:var(--len,300)}to{stroke-dashoffset:0}}
+@keyframes ef-spin-slow{to{transform:rotate(360deg)}}
+@keyframes ef-bar-in{from{width:0}to{width:var(--w,50%)}}
+
+/* Page + panel entrances */
+.page-enter{animation:ef-fade-up .34s cubic-bezier(.22,.68,.32,1) both}
+.panel,.stat-card,.finance-kpi,.report-kpi,.client-kpi,.team-summary-card{animation:ef-fade-up .4s cubic-bezier(.22,.68,.32,1) both}
+.report-kpi:nth-child(2),.finance-kpi:nth-child(2),.stat-card:nth-child(2){animation-delay:.05s}
+.report-kpi:nth-child(3),.finance-kpi:nth-child(3),.stat-card:nth-child(3){animation-delay:.1s}
+.report-kpi:nth-child(4),.finance-kpi:nth-child(4),.stat-card:nth-child(4){animation-delay:.15s}
+.report-kpi:nth-child(5),.finance-kpi:nth-child(5){animation-delay:.2s}
+.report-kpi:nth-child(6),.finance-kpi:nth-child(6){animation-delay:.25s}
+.panel:nth-of-type(2){animation-delay:.06s}
+.property-card,.developer-card,.agreement-card,.integration-card,.lender-policy-card,.match-card,.loan-lender-card{animation:ef-scale-in .38s cubic-bezier(.22,.68,.32,1) both}
+.property-card:nth-child(2),.developer-card:nth-child(2),.agreement-card:nth-child(2),.match-card:nth-child(2){animation-delay:.06s}
+.property-card:nth-child(3),.developer-card:nth-child(3),.agreement-card:nth-child(3),.match-card:nth-child(3){animation-delay:.12s}
+.property-card:nth-child(4),.developer-card:nth-child(4){animation-delay:.18s}
+.loan-case-summary>span,.quote-summary-grid>span,.borrower-grid>span,.agreement-facts>span,.document-meta>span,.doc-totals>span{animation:ef-fade-up .4s ease both}
+.loan-case-summary>span:nth-child(2),.quote-summary-grid>span:nth-child(2),.borrower-grid>span:nth-child(2){animation-delay:.04s}
+.loan-case-summary>span:nth-child(3),.quote-summary-grid>span:nth-child(3){animation-delay:.08s}
+.loan-case-summary>span:nth-child(4),.quote-summary-grid>span:nth-child(4){animation-delay:.12s}
+
+/* KPI numbers */
+.report-kpi>b,.finance-kpi>b,.stat-value,.client-kpi b{animation:ef-count .5s cubic-bezier(.22,.68,.32,1) both}
+.report-kpi .kpi-delta{animation:ef-fade-in .55s ease .12s both}
+
+/* Modals, drawers and toasts */
+.modal{animation:ef-scale-in .26s cubic-bezier(.22,.68,.32,1) both}
+.modal-backdrop{animation:ef-fade-in .2s ease both}
+.lead-drawer{animation:ef-slide-left .32s cubic-bezier(.22,.68,.32,1) both}
+.toast{animation:ef-slide-left .28s cubic-bezier(.22,.68,.32,1) both}
+.popover{animation:ef-scale-in .2s cubic-bezier(.22,.68,.32,1) both;transform-origin:top right}
+.user-area>.popover,.role-pop{transform-origin:bottom left}
+
+/* Bars, meters and progress */
+.report-bar-values>i,.aging-row>div>i,.hbar-row>div>i,.developer-progress>i,.funnel-bar,.funnel-v2 .funnel-bar,.pipeline-report-row>div>i,.meter>i,.readiness-meter i,.coverage-bar>span,.doc-readiness-track>span,.developer-bar-row>div>i,.user-load-row>div>i,.score-cell>div>i,.source-legend button i{transform-origin:left center;animation:ef-grow-x .75s cubic-bezier(.25,.8,.3,1) both}
+.report-bar-values>i{animation:ef-grow-y .7s cubic-bezier(.25,.8,.3,1) both;transform-origin:bottom center}
+.report-bar-values>span{display:block}
+.meter>i{width:100%}
+.funnel-bar{animation:ef-grow-x .8s cubic-bezier(.25,.8,.3,1) both}
+.score-orb,.completion-ring{animation:ef-sweep .85s cubic-bezier(.3,.7,.3,1) both}
+.completion-ring:after,.score-orb:after{animation:ef-fade-in .4s ease .3s both}
+
+/* Line charts */
+.combo-chart .trend-line{stroke-dasharray:var(--len,600);animation:ef-dash 1.1s cubic-bezier(.3,.7,.3,1) both}
+.combo-chart .trend-dot{animation:ef-scale-in .35s ease both}
+.combo-chart .trend-dot:nth-of-type(2){animation-delay:.1s}
+.combo-chart .trend-dot:nth-of-type(3){animation-delay:.2s}
+.combo-chart .trend-dot:nth-of-type(4){animation-delay:.3s}
+.combo-chart .trend-dot:nth-of-type(5){animation-delay:.4s}
+.combo-chart .trend-dot:nth-of-type(6){animation-delay:.5s}
+.combo-chart .bar-a,.combo-chart .bar-b{transform-box:fill-box;transform-origin:bottom center;animation:ef-grow-y .7s cubic-bezier(.25,.8,.3,1) both}
+.sparkline path{stroke-dasharray:var(--len,300);animation:ef-dash 1s ease both}
+.donut circle{transform-box:fill-box;transform-origin:center;animation:ef-sweep .9s cubic-bezier(.3,.7,.3,1) both}
+.source-donut{animation:ef-sweep .9s cubic-bezier(.3,.7,.3,1) both}
+.source-donut:after{animation:ef-fade-in .4s ease .35s both}
+.combo-tip,.chart-tooltip{animation:ef-scale-in .18s ease both}
+
+/* Kanban, tables and lists */
+.kanban-card{animation:ef-fade-up .3s ease both}
+.kanban-column{transition:background-color .2s ease,border-color .2s ease,box-shadow .2s ease}
+.kanban-column.drag-over{box-shadow:0 0 0 2px #7fb98a inset}
+.kanban-card:active{cursor:grabbing;transform:scale(.97)}
+tr{transition:background-color .16s ease}
+.data-table tr.clickable:hover,.recent-table tbody tr:hover{transform:none}
+.task-row,.history-row,.audit-row,.worksheet-member,.agreement-list>div,.linked-lead,.match-mini,.loan-activity-list>div{animation:ef-fade-up .32s ease both}
+.tab-content,.finance-case-body,.drawer-scroll>div{animation:ef-fade-in .28s ease both}
+
+/* Hero art & illustrations */
+.finance-art-center{animation:ef-float 6.5s ease-in-out infinite}
+.finance-orbit{animation:ef-spin-slow 26s linear infinite}
+.orbit-two{animation-duration:38s;animation-direction:reverse}
+.floating-finance-card.top{animation:ef-float 5.5s ease-in-out .4s infinite}
+.floating-finance-card.bottom{animation:ef-float 7s ease-in-out .9s infinite}
+.engine-status,.worksheet-hero,.partner-hero,.financing-hero,.vault-security-banner,.rera-banner,.business-hero,.automation-hero{animation:ef-fade-up .45s cubic-bezier(.22,.68,.32,1) both}
+.live-badge i,.report-fresh i,.nav-dot{animation:ef-pulse-ring 2.6s ease-out infinite}
+.report-fresh i{width:5px;height:5px}
+.recommended-ribbon{animation:ef-fade-in .4s ease .2s both}
+.match-score>div>i{animation:ef-grow-x .8s cubic-bezier(.25,.8,.3,1) .12s both}
+
+/* Interaction feedback */
+button,a{transition:background-color .16s ease,color .16s ease,border-color .16s ease,box-shadow .2s ease,transform .18s cubic-bezier(.22,.68,.32,1),opacity .16s ease}
+.btn:hover:not(:disabled){transform:translateY(-1px)}
+.btn:active:not(:disabled){transform:translateY(0)}
+.property-card:hover,.developer-card:hover,.integration-card:hover,.lender-policy-card:hover{transform:translateY(-3px)}
+.nav-link{transition:background-color .18s ease,color .18s ease,transform .18s ease,box-shadow .18s ease}
+.nav-link:active{transform:scale(.97)}
+.icon-btn{transition:background-color .16s ease,color .16s ease,transform .18s ease}
+.icon-btn:hover{transform:translateY(-1px)}
+.toggle>i{transition:transform .24s cubic-bezier(.22,.68,.32,1)}
+.permission-toggle{transition:all .18s ease}
+.permission-toggle:hover{transform:scale(1.06)}
+.tabs>button{transition:color .18s ease,border-color .18s ease,background-color .18s ease}
+.report-nav>button{transition:all .18s ease}
+.report-nav>button:hover{transform:translateY(-1px)}
+.vertical-filter>button,.segmented-choice>button,.bulk-bar button,.segmented button{transition:all .18s ease}
+select,input,textarea{transition:border-color .18s ease,box-shadow .18s ease}
+.stat-card:hover,.finance-kpi:hover,.report-kpi:hover,.client-kpi:hover{transform:translateY(-2px)}
+.report-kpi.advanced:hover,.panel:hover{box-shadow:0 4px 18px rgba(28,54,36,.07)}
+.sidebar{transition:width .24s cubic-bezier(.22,.68,.32,1),transform .26s cubic-bezier(.22,.68,.32,1)}
+.main-shell{transition:margin-left .24s cubic-bezier(.22,.68,.32,1)}
+.modal,.panel,.developer-card,.property-card{will-change:transform}
+.kanban-card{transition:box-shadow .18s ease,transform .18s ease,border-color .18s ease}
+.commission-pick-list>label{transition:all .18s ease}
+.doc-lines tbody tr{animation:ef-fade-up .3s ease both}
+.doc-lines tbody tr:nth-child(2){animation-delay:.03s}
+.quote-lines>div:not(.quote-lines-head),.invoice-totals>span,.aging-bars .aging-row{animation:ef-fade-up .32s ease both}
+.stage-shift-preview{animation:ef-scale-in .24s ease both}
+.quick-reasons>button{animation:ef-fade-up .3s ease both}
+.quick-reasons>button:nth-child(2){animation-delay:.04s}
+.quick-reasons>button:nth-child(3){animation-delay:.08s}
+.quick-reasons>button:nth-child(4){animation-delay:.12s}
+.stage-pill-chip{animation:ef-scale-in .2s ease both}
+.recent-stage-changes{animation:ef-fade-up .4s ease .1s both}
+.all-users-worksheet{animation:ef-fade-up .42s ease .08s both}
+.member-day-detail{animation:ef-fade-up .3s ease both}
+.worksheet-text{animation:ef-fade-in .3s ease both}
+.insight-list li{animation:ef-fade-up .34s ease both}
+.insight-list li:nth-child(2){animation-delay:.05s}
+.insight-list li:nth-child(3){animation-delay:.1s}
+.insight-list li:nth-child(4){animation-delay:.15s}
+.insight-list li:nth-child(5){animation-delay:.2s}
+.insight-list li:nth-child(6){animation-delay:.25s}
+.forecast-hero{animation:ef-scale-in .32s ease both}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-delay:0ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+  .finance-orbit,.floating-finance-card,.finance-art-center{animation:none!important}
+}
