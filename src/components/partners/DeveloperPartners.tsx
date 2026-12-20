@@ -1,6 +1,6 @@
 "use client";
 import { useMemo, useState } from "react";
-import { FileSpreadsheet, ArrowUpRight, BadgeCheck, Building2, CalendarRange, FilePenLine, FileSignature, Handshake, HandCoins, Landmark, Link2, Mail, MapPin, Pause, Phone, Play, Plus, Receipt, Search, ShieldCheck, Wallet } from "lucide-react";
+import { FileSpreadsheet, ArrowUpRight, BadgeCheck, Building2, CalendarRange, FilePenLine, FileSignature, Handshake, HandCoins, Landmark, Link2, Mail, MapPin, Pause, Phone, Play, Plus, Receipt, Search, ShieldCheck, Trash2, Wallet } from "lucide-react";
 import { useCRM } from "../context";
 import { Modal, downloadExcel } from "../ui";
 import { Heading } from "../WorkPages";
@@ -47,10 +47,19 @@ export default function DeveloperPartners() {
 
 function PartnerDetail({ id, onClose, onEdit }: { id: number; onClose: () => void; onEdit: () => void }) {
   const { data, act, busy } = useCRM();
-  const [tab, setTab] = useState("Agreement terms"), [agreement, setAgreement] = useState<number | "new" | null>(null), [invoice, setInvoice] = useState(false), [viewInv, setViewInv] = useState<number | null>(null), [link, setLink] = useState("");
+  const [tab, setTab] = useState("Agreement terms"), [agreement, setAgreement] = useState<number | "new" | null>(null), [invoice, setInvoice] = useState(false), [viewInv, setViewInv] = useState<number | null>(null), [link, setLink] = useState(""), [confirmDeleteDev, setConfirmDeleteDev] = useState(false), [confirmDeleteAgreement, setConfirmDeleteAgreement] = useState<number | null>(null);
   const dev = data.operations.developers.find((d) => d.id === id);
-  const input = { quotations: data.operations.quotations, properties: data.properties, agreements: data.operations.commissionAgreements, invoices: data.operations.invoices, receipts: data.operations.receipts };
-  const led = useMemo(() => developerLedger(id, input), [data, id]);
+  const led = useMemo(
+    () =>
+      developerLedger(id, {
+        quotations: data.operations.quotations,
+        properties: data.properties,
+        agreements: data.operations.commissionAgreements,
+        invoices: data.operations.invoices,
+        receipts: data.operations.receipts,
+      }),
+    [data.operations.quotations, data.properties, data.operations.commissionAgreements, data.operations.invoices, data.operations.receipts, id],
+  );
   if (!dev) return null;
   if (agreement !== null) return <AgreementEditor developer={dev} agreement={agreement === "new" ? undefined : data.operations.commissionAgreements.find((a) => a.id === agreement)} onClose={() => setAgreement(null)} />;
   if (invoice) return <CommissionInvoiceDialog developerId={id} onClose={() => setInvoice(false)} />;
@@ -72,7 +81,26 @@ function PartnerDetail({ id, onClose, onEdit }: { id: number; onClose: () => voi
           <div className="agreement-card-head"><span className="agreement-rate-big">{(a.rateBps / 100).toFixed(2)}%<small>of {a.basis.toLowerCase()}</small></span><span><b>{a.developerProject || "All projects"}</b><small><CalendarRange size={11} />{dateLabel(a.effectiveFrom)} – {a.validTo ? dateLabel(a.validTo) : "open-ended"}</small></span><span className={`finance-status ${a.status === "Active" ? "positive" : "warning"}`}><i />{a.status}</span></div>
           <div className="agreement-facts"><span><small>Payable</small><b>{a.payoutTrigger}</b></span><span><small>Payment terms</small><b>{a.paymentTermsDays} days</b></span><span><small>GST</small><b>{a.gstBps / 100}%</b></span></div>
           {a.terms && <p className="agreement-terms-text">{a.terms}</p>}
-          {data.permissions.manageCommission && <div className="agreement-actions"><button className="btn secondary mini-btn" onClick={() => setAgreement(a.id)}><FilePenLine size={12} />Edit terms</button><button className="btn secondary mini-btn" disabled={busy} onClick={() => act("agreement.status", { id: a.id, status: a.status === "Active" ? "Paused" : "Active" })}>{a.status === "Active" ? <><Pause size={12} />Pause</> : <><Play size={12} />Activate</>}</button></div>}
+          {data.permissions.manageCommission && <div className="agreement-actions"><button className="btn secondary mini-btn" onClick={() => setAgreement(a.id)}><FilePenLine size={12} />Edit terms</button><button className="btn secondary mini-btn" disabled={busy} onClick={() => act("agreement.status", { id: a.id, status: a.status === "Active" ? "Paused" : "Active" })}>{a.status === "Active" ? <><Pause size={12} />Pause</> : <><Play size={12} />Activate</>}</button><button className="btn secondary mini-btn danger-text" disabled={busy} onClick={() => setConfirmDeleteAgreement(a.id)}><Trash2 size={12} />Delete</button></div>}
+          {confirmDeleteAgreement === a.id && (
+            <div className="confirm-box">
+              <b>Delete this commission agreement?</b>
+              <p>This permanently removes the agreement terms for {a.developerProject || "all projects"}.</p>
+              <button
+                className="btn danger mini-btn"
+                disabled={busy}
+                onClick={async () => {
+                  const r = await act("agreement.delete", { id: a.id });
+                  if (r.ok) setConfirmDeleteAgreement(null);
+                }}
+              >
+                Confirm delete
+              </button>
+              <button className="text-action" onClick={() => setConfirmDeleteAgreement(null)}>
+                Keep agreement
+              </button>
+            </div>
+          )}
         </div>)}</div>
         {!agreements.length && <p className="empty-inline">No agreement yet. Add the commission terms you have agreed with {dev.name}.</p>}
       </>}
@@ -89,7 +117,26 @@ function PartnerDetail({ id, onClose, onEdit }: { id: number; onClose: () => voi
       </>}
       {tab === "Profile" && <div className="partner-profile-grid">{[["Developer", dev.name], ["Legal entity", dev.legalName], ["GSTIN", dev.gstin], ["PAN", dev.pan], ["RERA registrations", dev.reraNumbers], ["Contact person", dev.contactName], ["Phone", dev.phone], ["Email", dev.email], ["Billing email", dev.billingEmail], ["Website", dev.website], ["City", dev.city], ["Registered address", dev.address], ["Internal notes", dev.notes]].map(([k, v]) => <div key={k}><small>{k}</small><b>{v || "—"}</b></div>)}</div>}
     </div>
-    <div className="modal-footer"><button className="btn secondary" onClick={onClose}>Close</button>{(data.permissions.managePartnerProfile || data.permissions.manageCommission || data.permissions.manageInventory) && <button className="btn primary" onClick={onEdit}><FilePenLine size={14} />Edit profile</button>}</div>
+    {confirmDeleteDev && (
+      <div className="confirm-box" style={{ margin: "0 22px 14px" }}>
+        <b>Delete developer partner {dev.name}?</b>
+        <p>This removes the developer partner and its unlinked agreements. Partners with linked inventory or active commission invoices cannot be deleted.</p>
+        <button
+          className="btn danger mini-btn"
+          disabled={busy}
+          onClick={async () => {
+            const r = await act("developer.delete", { id: dev.id });
+            if (r.ok) onClose();
+          }}
+        >
+          Confirm delete
+        </button>
+        <button className="text-action" onClick={() => setConfirmDeleteDev(false)}>
+          Keep partner
+        </button>
+      </div>
+    )}
+    <div className="modal-footer"><button className="btn secondary" onClick={onClose}>Close</button>{(data.permissions.managePartnerProfile || data.permissions.manageCommission || data.permissions.manageInventory) && <><button className="btn secondary danger-text" disabled={busy} onClick={() => setConfirmDeleteDev(true)}><Trash2 size={14} />Delete partner</button><button className="btn primary" onClick={onEdit}><FilePenLine size={14} />Edit profile</button></>}</div>
   </Modal>;
 }
 

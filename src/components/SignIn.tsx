@@ -59,13 +59,14 @@ export default function SignIn({ ready }: { ready: boolean }) {
               }}
             >
               <label className="field">
-                Email address
+                Username or email
                 <input
-                  name="email"
-                  type="email"
+                  name="username"
+                  type="text"
                   autoComplete="username"
                   required
-                  placeholder="you@yourcompany.com"
+                  maxLength={250}
+                  placeholder="Shahid or you@company.com"
                 />
               </label>
               <label className="field">

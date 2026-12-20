@@ -17,6 +17,7 @@ import {
   MapPin,
   Phone,
   Sparkles,
+  Trash2,
   UserCheck,
   UserRoundPlus,
   UsersRound,
@@ -500,6 +501,7 @@ export default function ClientsPage() {
 
 export function ClientProfile({ id }: { id: number }) {
   const { data, close, open, openLead, act, busy } = useCRM();
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const client = data.clients.find((c) => c.id === id);
   if (!client) return null;
   const owner = data.members.find((m) => m.id === client.ownerId);
@@ -587,7 +589,36 @@ export function ClientProfile({ id }: { id: number }) {
               <Sparkles size={14} />
               Open enquiry
             </button>
+            <button
+              className="btn secondary danger-text"
+              disabled={busy}
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Trash2 size={14} />
+              Delete client
+            </button>
           </div>
+          {confirmDelete && (
+            <div className="confirm-box">
+              <b>Delete {client.name}?</b>
+              <p>
+                This permanently removes the client, their loan profile, and vault documents. Linked enquiries will remain unlinked.
+              </p>
+              <button
+                className="btn danger mini-btn"
+                disabled={busy}
+                onClick={async () => {
+                  const r = await act("client.delete", { id: client.id });
+                  if (r.ok) close();
+                }}
+              >
+                Confirm delete
+              </button>
+              <button className="text-action" onClick={() => setConfirmDelete(false)}>
+                Keep client
+              </button>
+            </div>
+          )}
         </section>
         <div className="profile-content">
           {data.permissions.viewLoans && data.permissions.viewFinancials && (

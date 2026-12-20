@@ -1,5 +1,3 @@
-import { db } from "@/db";
-import { vaultDocuments } from "@/db/schema";
 import { privateAccessEnabled } from "@/lib/access";
 import {
   financeContext,
@@ -8,12 +6,16 @@ import {
   numberInput,
   requireCondition,
 } from "@/lib/finance-service";
-import { documentColumns } from "@/lib/finance-store";
+import {
+  findVaultDocumentById,
+  getVaultDocumentPayload,
+} from "@/lib/sheets-store";
 import { checksum, decryptFile, vaultConfigured } from "@/lib/vault";
-import { eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ id: string }> },
@@ -22,11 +24,7 @@ export async function GET(
     const ctx = await financeContext(req);
     ctx.allow("viewVault");
     const { id } = await context.params;
-    const [doc] = await db
-      .select(documentColumns)
-      .from(vaultDocuments)
-      .where(eq(vaultDocuments.id, numberInput(id, "Document", 1)))
-      .limit(1);
+    const doc = await findVaultDocumentById(numberInput(id, "Document", 1));
     requireCondition(doc, "Document not found.", 404);
     await ctx.client(doc.clientId);
     requireCondition(
@@ -39,19 +37,17 @@ export async function GET(
       "The vault encryption key is unavailable. Contact your administrator.",
       503,
     );
-    const [stored] = await db
-      .select({
-        payload: vaultDocuments.payload,
-        checksum: vaultDocuments.checksum,
-      })
-      .from(vaultDocuments)
-      .where(eq(vaultDocuments.id, doc.id))
-      .limit(1);
-    const bytes = doc.encrypted
-      ? decryptFile(stored.payload)
-      : Buffer.from(stored.payload, "base64");
+    const payload = await getVaultDocumentPayload(doc.id);
     requireCondition(
-      checksum(bytes) === stored.checksum,
+      payload,
+      "Document content is missing. Contact an administrator.",
+      404,
+    );
+    const bytes = doc.encrypted
+      ? decryptFile(payload)
+      : Buffer.from(payload, "base64");
+    requireCondition(
+      checksum(bytes) === doc.checksum,
       "Document integrity check failed. Contact an administrator.",
       500,
     );

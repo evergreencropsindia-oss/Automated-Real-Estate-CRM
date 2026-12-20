@@ -266,10 +266,11 @@ export default function CRM({ initial }: { initial: Workspace }) {
         : p === "Document vault"
           ? data.permissions.viewVault
           : p === "Access control"
-            ? data.permissions.manageAccess || data.permissions.manageTeam
+            ? data.currentMember.role === "Admin" && data.permissions.manageAccess
             : p === "Users & team"
-              ? data.permissions.manageTeam || data.permissions.manageAccess
+              ? data.currentMember.role === "Admin"
               : true;
+  const activePage: Page = canOpen(page) ? page : "Dashboard";
   const workspacePages = WORKSPACE_PAGES.filter(canOpen);
   const managementPages = MANAGEMENT_PAGES.filter(canOpen);
   const financePages = FINANCE_PAGES.filter(canOpen);
@@ -284,7 +285,7 @@ export default function CRM({ initial }: { initial: Workspace }) {
     return (
       <button
         key={p}
-        className={`nav-link ${page === p ? "active" : ""}`}
+        className={`nav-link ${activePage === p ? "active" : ""}`}
         onClick={() => go(p)}
         title={p}
       >
@@ -358,17 +359,17 @@ export default function CRM({ initial }: { initial: Workspace }) {
       ))}
     </div>
   );
+  const pageAllowed = canOpen(page);
   useEffect(() => {
-    if (!canOpen(page)) {
-      setPage("Dashboard");
+    if (!pageAllowed) {
       window.location.hash = "dashboard";
     }
-  });
+  }, [pageAllowed]);
   return (
     <CRMContext.Provider
       value={{
         data,
-        page,
+        page: activePage,
         go,
         openLead,
         closeLead: () => setLeadId(null),
@@ -516,7 +517,7 @@ export default function CRM({ initial }: { initial: Workspace }) {
               <i />
               <span>Workspace</span>
               <ChevronRight size={12} />
-              <b>{page}</b>
+              <b>{activePage}</b>
             </div>
             <div className="topbar-actions">
               <button
@@ -597,54 +598,54 @@ export default function CRM({ initial }: { initial: Workspace }) {
               </div>
             </div>
           </header>
-          <main className="main-content" key={page}>
-            {page === "Dashboard" ? (
+          <main className="main-content" key={activePage}>
+            {activePage === "Dashboard" ? (
               <Dashboard />
-            ) : page === "Clients" ? (
+            ) : activePage === "Clients" ? (
               <ClientsPage />
-            ) : page === "Lead inbox" ? (
+            ) : activePage === "Lead inbox" ? (
               <LeadInbox />
-            ) : page === "Property inventory" ? (
+            ) : activePage === "Property inventory" ? (
               <Inventory />
-            ) : page === "Site visits" ? (
+            ) : activePage === "Site visits" ? (
               <SiteVisits />
-            ) : page === "Sales pipeline" ? (
+            ) : activePage === "Sales pipeline" ? (
               <Pipeline />
-            ) : page === "Follow-ups" ? (
+            ) : activePage === "Follow-ups" ? (
               <FollowUps />
-            ) : page === "Quotations" ? (
+            ) : activePage === "Quotations" ? (
               <BillingPage />
-            ) : page === "Pending tasks" ? (
+            ) : activePage === "Pending tasks" ? (
               <TasksPage />
-            ) : page === "Daily worksheet" ? (
+            ) : activePage === "Daily worksheet" ? (
               <WorksheetPage />
-            ) : page === "Reports" ? (
+            ) : activePage === "Reports" ? (
               <ReportsCenter />
-            ) : page === "RERA leads" ? (
+            ) : activePage === "RERA leads" ? (
               <ReraPage />
-            ) : page === "Developer partners" ? (
+            ) : activePage === "Developer partners" ? (
               <DeveloperPartners />
-            ) : page === "Invoices" ? (
+            ) : activePage === "Invoices" ? (
               <InvoicesPage />
-            ) : page === "Receipts" ? (
+            ) : activePage === "Receipts" ? (
               <ReceiptsPage />
-            ) : page === "Finance records" ? (
+            ) : activePage === "Finance records" ? (
               <RecordsPage />
-            ) : page === "Home loans" ? (
+            ) : activePage === "Home loans" ? (
               <HomeLoansPage />
-            ) : page === "Lenders & norms" ? (
+            ) : activePage === "Lenders & norms" ? (
               <LendersPage />
-            ) : page === "Document vault" ? (
+            ) : activePage === "Document vault" ? (
               <DocumentVaultPage />
-            ) : page === "Business profile" ? (
+            ) : activePage === "Business profile" ? (
               <BusinessProfilePage />
-            ) : page === "Automations" ? (
+            ) : activePage === "Automations" ? (
               <Automations />
-            ) : page === "Integrations" ? (
+            ) : activePage === "Integrations" ? (
               <Integrations />
-            ) : page === "Users & team" ? (
+            ) : activePage === "Users & team" ? (
               <Team />
-            ) : page === "Access control" ? (
+            ) : activePage === "Access control" ? (
               <AccessControlPage />
             ) : (
               <Settings />

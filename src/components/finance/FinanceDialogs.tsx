@@ -585,7 +585,7 @@ function UploadDocumentDialog() {
               <input
                 type="date"
                 name="expiresAt"
-                min={new Date(Date.now() + 86400000).toISOString().slice(0, 10)}
+                min={new Date(Date.parse(data.now) + 86400000).toISOString().slice(0, 10)}
               />
             </label>
             <label className="field">
@@ -681,7 +681,7 @@ function ReviewDocumentDialog() {
           <span>
             <small>Storage</small>
             <b>
-              {doc.demo ? "Generated sample file" : "Encrypted in PostgreSQL"}
+              {doc.demo ? "Generated sample file" : "Encrypted in Google Sheets"}
             </b>
           </span>
           <span>
@@ -776,6 +776,7 @@ function ApplicationDialog() {
   const { data, modal, open, close, act, busy } = useCRM();
   const app = data.finance.applications.find((a) => a.id === modal?.id);
   const [error, setError] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
   if (!app) return null;
   const c = data.clients.find((c) => c.id === app.clientId),
     lender = data.finance.lenders.find((l) => l.id === app.lenderId),
@@ -924,6 +925,37 @@ function ApplicationDialog() {
             <p role="alert" className="form-error">
               {error}
             </p>
+          )}
+          {data.permissions.manageLoans && (
+            confirmDelete ? (
+              <div className="delete-document-confirm">
+                <b>Delete this loan application?</b>
+                <p>This permanently removes the application record from this client’s case.</p>
+                <button
+                  type="button"
+                  className="btn danger mini-btn"
+                  disabled={busy}
+                  onClick={async () => {
+                    const r = await act("loan.application.delete", { id: app.id });
+                    if (r.ok) open({ kind: "loanCase", clientId: c.id, tab: "Applications" });
+                  }}
+                >
+                  Confirm delete
+                </button>
+                <button type="button" className="text-action" onClick={() => setConfirmDelete(false)}>
+                  Keep application
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="delete-document-link"
+                onClick={() => setConfirmDelete(true)}
+              >
+                <Trash2 size={12} />
+                Delete application
+              </button>
+            )
           )}
           <AdvisoryNote compact />
         </div>

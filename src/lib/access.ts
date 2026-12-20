@@ -1,26 +1,44 @@
-import { db } from "@/db";
-import { members } from "@/db/schema";
-import { eq, sql } from "drizzle-orm";
-import { createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createHmac, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
+import { sheetsConfigured } from "./sheets-db";
+import {
+  createMember,
+  ensureAdminShahid,
+  ensureDefaultSettings,
+  findMemberByLogin,
+  hashPassword as storeHashPassword,
+  updateMember,
+  verifyPassword,
+} from "./sheets-store";
 
 const derive = promisify(scrypt);
+
 export type Account = {
   email: string;
+  username?: string;
   name: string;
   role: string;
   passwordHash: string;
 };
-export function privateAccessEnabled() {
-  return !!(
-    process.env.CRM_AUTH_ACCOUNTS ||
-    process.env.CRM_PRIVATE_WORKSPACE === "true" ||
-    process.env.META_ACCESS_TOKEN ||
-    process.env.GOOGLE_LEAD_KEY ||
-    process.env.LEAD_WEBHOOK_SECRET ||
-    process.env.WHATSAPP_TOKEN
-  );
+
+/** Login-only authentication is always enforced. */
+export function privateAccessEnabled(): boolean {
+  return true;
 }
+
+export function sessionSecret(): string {
+  const envSecret = process.env.CRM_SESSION_SECRET || "";
+  if (envSecret.length >= 32) return envSecret;
+  if (sheetsConfigured()) {
+    return createHmac("sha256", "estateflow-session-v1")
+      .update(
+        `${process.env.GOOGLE_PRIVATE_KEY}:${process.env.GOOGLE_SPREADSHEET_ID}`,
+      )
+      .digest("hex");
+  }
+  return "";
+}
+
 export function accounts(): Account[] {
   try {
     const rows: unknown = JSON.parse(process.env.CRM_AUTH_ACCOUNTS || "[]");
@@ -33,60 +51,97 @@ export function accounts(): Account[] {
           ["Admin", "Staff", "Channel Partner"].includes(a.role) &&
           /^[a-f0-9]{32}:[a-f0-9]{128}$/i.test(a.passwordHash),
       )
-      .map((a) => ({ ...a, email: a.email.trim().toLowerCase() }));
+      .map((a) => ({
+        ...a,
+        email: a.email.trim().toLowerCase(),
+        username:
+          typeof a.username === "string" ? a.username.trim() : undefined,
+      }));
   } catch {
     return [];
   }
 }
-/** Private sign-in needs a session secret; users may come from CRM_AUTH_ACCOUNTS or be created in the app. */
-export const accessReady = () => (process.env.CRM_SESSION_SECRET || "").length >= 32;
-export const envManagedEmail = (email: string) => accounts().some((a) => a.email === email.trim().toLowerCase());
-export async function hashPassword(password: string) {
-  const salt = randomBytes(16).toString("hex");
-  const hash = (await derive(password, salt, 64)) as Buffer;
-  return `${salt}:${hash.toString("hex")}`;
+
+/** Private sign-in needs a session secret (>= 32 chars); users live in Google Sheets Members or CRM_AUTH_ACCOUNTS. */
+export const accessReady = () => sessionSecret().length >= 32;
+
+export const envManagedEmail = (identifier: string) => {
+  const norm = identifier.trim().toLowerCase();
+  if (!norm) return false;
+  return accounts().some(
+    (a) =>
+      a.email === norm ||
+      (a.username && a.username.toLowerCase() === norm),
+  );
+};
+
+export async function hashPassword(password: string): Promise<string> {
+  return storeHashPassword(password);
 }
-export function passwordProblem(password: string) {
-  if (password.length < 10) return "Use at least 10 characters.";
+
+export function passwordProblem(password: string): string {
+  if (password.length < 8) return "Use at least 8 characters.";
   if (password.length > 128) return "Use at most 128 characters.";
-  if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) return "Include both letters and numbers.";
+  if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+    return "Include both letters and numbers.";
+  }
   return "";
 }
-function signature(value: string) {
-  return createHmac("sha256", process.env.CRM_SESSION_SECRET!)
-    .update(value)
-    .digest("base64url");
+
+function signature(value: string): string {
+  const secret = sessionSecret();
+  if (!secret) throw new Error("Private access has not been configured.");
+  return createHmac("sha256", secret).update(value).digest("base64url");
 }
-export function issueSession(email: string) {
-  if (!accessReady())
+
+export function issueSession(identifier: string): string {
+  if (!accessReady()) {
     throw new Error("Private access has not been configured.");
+  }
   const payload = Buffer.from(
-    JSON.stringify({ email, expires: Date.now() + 12 * 60 * 60 * 1000 }),
+    JSON.stringify({
+      email: identifier,
+      expires: Date.now() + 12 * 60 * 60 * 1000,
+    }),
   ).toString("base64url");
   return `${payload}.${signature(payload)}`;
 }
+
 type CookieReader = { get: (name: string) => { value: string } | undefined };
-export async function resolveViewer(jar: CookieReader) {
-  if (!privateAccessEnabled())
-    return Number(jar.get("estateflow-view")?.value || 0);
-  if (!accessReady()) return null;
+
+export async function resolveViewer(jar: CookieReader): Promise<number | null> {
+  if (!accessReady() || !sheetsConfigured()) return null;
   const token = jar.get("estateflow-session")?.value || "";
-  if (token.length > 1800) return null;
+  if (!token || token.length > 1800) return null;
   const [payload, mac] = token.split(".");
   if (!payload || !mac) return null;
   const check = signature(payload);
   if (
     Buffer.byteLength(check) !== Buffer.byteLength(mac) ||
     !timingSafeEqual(Buffer.from(check), Buffer.from(mac))
-  )
+  ) {
     return null;
+  }
   try {
     const claim = JSON.parse(
       Buffer.from(payload, "base64url").toString("utf8"),
     );
-    if (typeof claim.email !== "string" || !Number.isFinite(claim.expires) || claim.expires <= Date.now()) return null;
-    const account = accounts().find((a) => a.email === claim.email);
-    const [member] = await db.select().from(members).where(eq(members.email, claim.email)).limit(1);
+    const ident =
+      typeof claim.email === "string"
+        ? claim.email.trim()
+        : typeof claim.username === "string"
+          ? claim.username.trim()
+          : "";
+    if (!ident || !Number.isFinite(claim.expires) || claim.expires <= Date.now()) {
+      return null;
+    }
+    const norm = ident.toLowerCase();
+    const account = accounts().find(
+      (a) =>
+        a.email === norm ||
+        (a.username && a.username.toLowerCase() === norm),
+    );
+    const member = await findMemberByLogin(ident);
     if (!member || !member.active) return null;
     if (account) return member.role === account.role ? member.id : null;
     return member.passwordHash ? member.id : null;
@@ -94,23 +149,73 @@ export async function resolveViewer(jar: CookieReader) {
     return null;
   }
 }
-export async function authenticate(email: string, password: string) {
-  if (!accessReady() || password.length > 512) return null;
-  const normalized = email.trim().toLowerCase();
-  const account = accounts().find((a) => a.email === normalized);
-  const [dbUser] = account ? [] : await db.select().from(members).where(eq(members.email, normalized)).limit(1);
-  const stored = account?.passwordHash || (dbUser?.active ? dbUser.passwordHash : "") || `${"0".repeat(32)}:${"0".repeat(128)}`;
-  const [salt, hash] = stored.split(":");
-  const candidate = (await derive(password, salt, 64)) as Buffer;
-  const expected = Buffer.from(hash || "", "hex");
-  const ok = expected.length === candidate.length && timingSafeEqual(candidate, expected);
-  if (!ok || (!account && !dbUser?.passwordHash)) return null;
-  if (!account) return dbUser!.email;
-  await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(851935)`);
-    const [existing] = await tx.select().from(members).where(eq(members.email, account.email)).limit(1);
-    if (existing) await tx.update(members).set({ name: account.name, role: account.role }).where(eq(members.id, existing.id));
-    else await tx.insert(members).values({ name: account.name, email: account.email, role: account.role });
-  });
-  return account.email;
+
+export async function authenticate(
+  identifier: string,
+  password: string,
+): Promise<string | null> {
+  if (!accessReady() || !sheetsConfigured() || password.length > 512) {
+    return null;
+  }
+  const normalized = identifier.trim().toLowerCase();
+  if (!normalized) return null;
+
+  await ensureAdminShahid();
+  await ensureDefaultSettings();
+
+  const account = accounts().find(
+    (a) =>
+      a.email === normalized ||
+      (a.username && a.username.toLowerCase() === normalized),
+  );
+
+  if (account) {
+    const [salt, hash] = account.passwordHash.split(":");
+    const candidate = (await derive(password, salt, 64)) as Buffer;
+    const expected = Buffer.from(hash || "", "hex");
+    const ok =
+      expected.length === candidate.length &&
+      timingSafeEqual(candidate, expected);
+    if (!ok) return null;
+
+    const existing =
+      (await findMemberByLogin(account.email)) ||
+      (account.username ? await findMemberByLogin(account.username) : null);
+    if (existing) {
+      await updateMember(existing.id, {
+        name: account.name,
+        role: account.role,
+        username: existing.username || account.username || "",
+      });
+    } else {
+      await createMember({
+        name: account.name,
+        username: account.username || account.email.split("@")[0],
+        email: account.email,
+        role: account.role,
+        color: "sage",
+        title: "Team member",
+        phone: "",
+        serviceAreas: "",
+        active: true,
+        monthlyTarget: 0,
+        personalWhatsapp: "",
+        worksheetOptIn: false,
+        passwordHash: account.passwordHash,
+      });
+    }
+    return account.username || account.email;
+  }
+
+  const member = await findMemberByLogin(normalized);
+  if (!member || !member.active || !member.passwordHash) {
+    // Perform a dummy scrypt derivation to reduce timing side-channel variance.
+    await derive(password, "0".repeat(32), 64);
+    return null;
+  }
+
+  const ok = await verifyPassword(password, member.passwordHash);
+  if (!ok) return null;
+
+  return member.username || member.email;
 }

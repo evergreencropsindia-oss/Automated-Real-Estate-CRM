@@ -1,5 +1,3 @@
-import { db } from "@/db";
-import { loanProfiles, vaultDocuments } from "@/db/schema";
 import { privateAccessEnabled } from "@/lib/access";
 import {
   clean,
@@ -12,22 +10,30 @@ import {
 } from "@/lib/finance-service";
 import { DOCUMENT_TYPES } from "@/lib/loan-model";
 import {
+  createVaultDocument,
+  findLoanProfileByClientId,
+  listVaultDocuments,
+} from "@/lib/sheets-store";
+import {
   checksum,
   detectMime,
   encryptFile,
-  MAX_FILE_SIZE,
   samplePdf,
   vaultConfigured,
 } from "@/lib/vault";
 import { loadWorkspace } from "@/lib/workspace";
-import { eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
+
 export const runtime = "nodejs";
+
+// Stay safely below Vercel's 4.5 MB serverless request body limit.
+const MAX_VAULT_FILE_SIZE = 3 * 1024 * 1024;
+const MAX_FORM_BODY_SIZE = MAX_VAULT_FILE_SIZE + 262144;
+
 async function boundedForm(req: NextRequest) {
-  const max = MAX_FILE_SIZE + 262144;
   requireCondition(
-    Number(req.headers.get("content-length") || 0) <= max,
-    "File is too large. Maximum size is 5 MB.",
+    Number(req.headers.get("content-length") || 0) <= MAX_FORM_BODY_SIZE,
+    "File is too large. Maximum size is 3 MB.",
     413,
   );
   const reader = req.body?.getReader();
@@ -39,11 +45,11 @@ async function boundedForm(req: NextRequest) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > max) {
+      if (size > MAX_FORM_BODY_SIZE) {
         await reader.cancel();
         requireCondition(
           false,
-          "File is too large. Maximum size is 5 MB.",
+          "File is too large. Maximum size is 3 MB.",
           413,
         );
       }
@@ -56,6 +62,7 @@ async function boundedForm(req: NextRequest) {
     headers: { "Content-Type": req.headers.get("content-type") || "" },
   }).formData();
 }
+
 export async function POST(req: NextRequest) {
   try {
     guardOrigin(req);
@@ -75,10 +82,7 @@ export async function POST(req: NextRequest) {
       client.homeLoan,
       "Enable home-loan assistance for this client first.",
     );
-    const [profile] = await db
-      .select({ consent: loanProfiles.consent })
-      .from(loanProfiles)
-      .where(eq(loanProfiles.clientId, client.id));
+    const profile = await findLoanProfileByClientId(client.id);
     requireCondition(
       profile?.consent,
       "Record the client’s loan-processing consent before adding documents.",
@@ -108,8 +112,8 @@ export async function POST(req: NextRequest) {
       const file = form.get("file");
       requireCondition(file instanceof File, "Choose a PDF, JPG or PNG file.");
       requireCondition(
-        file.size > 0 && file.size <= MAX_FILE_SIZE,
-        "File must be non-empty and no larger than 5 MB.",
+        file.size > 0 && file.size <= MAX_VAULT_FILE_SIZE,
+        "File must be non-empty and no larger than 3 MB.",
         413,
       );
       bytes = Buffer.from(await file.arrayBuffer());
@@ -129,10 +133,10 @@ export async function POST(req: NextRequest) {
         "File extension does not match its contents.",
       );
     }
-    const existing = await db
-      .select({ id: vaultDocuments.id })
-      .from(vaultDocuments)
-      .where(eq(vaultDocuments.clientId, client.id));
+
+    const existing = (await listVaultDocuments()).filter(
+      (d) => d.clientId === client.id,
+    );
     requireCondition(
       existing.length < 100,
       "This client has reached the 100-file limit. Remove obsolete documents first.",
@@ -147,15 +151,15 @@ export async function POST(req: NextRequest) {
       );
       expiresAt = date.toISOString();
     }
-    const [doc] = await db
-      .insert(vaultDocuments)
-      .values({
+
+    const payload = isSample ? bytes.toString("base64") : encryptFile(bytes);
+    const doc = await createVaultDocument(
+      {
         clientId: client.id,
         category,
         name,
         mimeType,
         size: bytes.length,
-        payload: isSample ? bytes.toString("base64") : encryptFile(bytes),
         encrypted: !isSample,
         checksum: checksum(bytes),
         demo: isSample,
@@ -163,8 +167,11 @@ export async function POST(req: NextRequest) {
         note: clean(form.get("note"), 1500),
         expiresAt,
         uploadedById: ctx.user.id,
-      })
-      .returning({ id: vaultDocuments.id });
+        reviewedById: null,
+      },
+      payload,
+    );
+
     await financeEvent(
       client.id,
       ctx.user,

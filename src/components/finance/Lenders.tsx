@@ -8,6 +8,7 @@ import {
   Pencil,
   Plus,
   SlidersHorizontal,
+  Trash2,
 } from "lucide-react";
 import { useState } from "react";
 import { Heading, SearchBox } from "../WorkPages";
@@ -18,7 +19,8 @@ export default function LendersPage() {
   const { data, open, act, busy } = useCRM();
   const [q, setQ] = useState(""),
     [type, setType] = useState("All lenders"),
-    [show, setShow] = useState("Active policies");
+    [show, setShow] = useState("Active policies"),
+    [confirmDelete, setConfirmDelete] = useState<(typeof data.finance.lenders)[number] | null>(null);
   const list = data.finance.lenders.filter(
     (l) =>
       (show === "All policies" || l.active) &&
@@ -103,13 +105,24 @@ export default function LendersPage() {
                 </p>
               </div>
               {canManage ? (
-                <button
-                  className="icon-btn outlined"
-                  aria-label={`Edit ${l.name} norms`}
-                  onClick={() => open({ kind: "lenderEdit", id: l.id })}
-                >
-                  <Pencil size={14} />
-                </button>
+                <div className="row-actions">
+                  <button
+                    className="icon-btn outlined"
+                    aria-label={`Edit ${l.name} norms`}
+                    onClick={() => open({ kind: "lenderEdit", id: l.id })}
+                  >
+                    <Pencil size={14} />
+                  </button>
+                  <button
+                    className="icon-btn outlined danger-text"
+                    aria-label={`Delete ${l.name}`}
+                    title="Delete lender"
+                    disabled={busy}
+                    onClick={() => setConfirmDelete(l)}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
               ) : (
                 <span className="soft-badge">Read-only</span>
               )}
@@ -218,6 +231,37 @@ export default function LendersPage() {
         />
       )}
       <AdvisoryNote />
+      {confirmDelete && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => e.target === e.currentTarget && setConfirmDelete(null)}
+        >
+          <div className="modal confirm-modal" role="dialog" aria-modal="true" aria-label="Delete lender">
+            <div className="modal-body">
+              <h3>Delete lender {confirmDelete.name}?</h3>
+              <p>
+                This permanently removes this lending partner and its eligibility policy. Lenders with active loan applications cannot be deleted.
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button className="btn secondary" onClick={() => setConfirmDelete(null)}>
+                Keep lender
+              </button>
+              <button
+                className="btn danger"
+                disabled={busy}
+                onClick={async () => {
+                  const r = await act("lender.delete", { id: confirmDelete.id });
+                  if (r.ok) setConfirmDelete(null);
+                }}
+              >
+                <Trash2 size={14} />
+                Delete lender
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

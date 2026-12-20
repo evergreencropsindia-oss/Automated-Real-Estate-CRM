@@ -361,6 +361,7 @@ function PropertyDetail({ id, leadId }: { id: number; leadId?: number }) {
   const [recipient, setRecipient] = useState(leadId ? String(leadId) : "");
   const [uploading, setUploading] = useState(false);
   const [photoError, setPhotoError] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const p = data.properties.find((p) => p.id === id);
   if (!p) return null;
   return (
@@ -450,14 +451,41 @@ function PropertyDetail({ id, leadId }: { id: number; leadId?: number }) {
             Share via WhatsApp
           </button>
         </div>
+        {confirmDelete && (
+          <div className="confirm-box">
+            <b>Delete {p.name}?</b>
+            <p>
+              This permanently removes this property and its uploaded photos from inventory.
+            </p>
+            <button
+              className="btn danger mini-btn"
+              disabled={busy}
+              onClick={async () => {
+                const r = await act("property.delete", { id: p.id });
+                if (r.ok) close();
+              }}
+            >
+              Confirm delete
+            </button>
+            <button className="text-action" onClick={() => setConfirmDelete(false)}>
+              Keep property
+            </button>
+          </div>
+        )}
       </div>
       <div className="modal-footer">
         <span className="status-pill enabled">{p.available ? "Available" : "On hold"}</span>
         {data.permissions.manageInventory && (
-          <button className="btn secondary" onClick={() => open({ kind: "editProperty", id: p.id })}>
-            <Pencil size={14} />
-            Edit property
-          </button>
+          <>
+            <button className="btn secondary danger-text" disabled={busy} onClick={() => setConfirmDelete(true)}>
+              <Trash2 size={14} />
+              Delete property
+            </button>
+            <button className="btn secondary" onClick={() => open({ kind: "editProperty", id: p.id })}>
+              <Pencil size={14} />
+              Edit property
+            </button>
+          </>
         )}
         <button
           className="btn primary"
@@ -479,6 +507,7 @@ function PropertyDetail({ id, leadId }: { id: number; leadId?: number }) {
 function VisitDetail({ id }: { id: number }) {
   const { data, close, act, busy, openLead } = useCRM();
   const [confirm, setConfirm] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const v = data.visits.find((v) => v.id === id);
   if (!v) return null;
   const p = data.properties.find((p) => p.id === v.propertyId),
@@ -557,30 +586,61 @@ function VisitDetail({ id }: { id: number }) {
             </button>
           </div>
         )}
+        {confirmDelete && (
+          <div className="confirm-box">
+            <b>Delete this site visit?</b>
+            <p>
+              This permanently deletes the site visit record from the schedule.
+            </p>
+            <button
+              className="btn danger mini-btn"
+              disabled={busy}
+              onClick={async () => {
+                const r = await act("visit.delete", { id });
+                if (r.ok) close();
+              }}
+            >
+              Confirm delete
+            </button>
+            <button className="text-action" onClick={() => setConfirmDelete(false)}>
+              Keep visit
+            </button>
+          </div>
+        )}
       </div>
-      {v.status === "Scheduled" && (
+      {(v.status === "Scheduled" || data.permissions.bookVisits) && (
         <div className="modal-footer">
-          <button className="btn secondary" onClick={() => setConfirm(true)}>
-            Cancel visit
-          </button>
-          <button
-            disabled={busy}
-            className="btn primary"
-            onClick={async () => {
-              const r = await act("visit.status", { id, status: "Completed" });
-              if (r.ok) close();
-            }}
-          >
-            <CheckCheck size={15} />
-            Mark completed
-          </button>
+          {data.permissions.bookVisits && (
+            <button className="btn secondary danger-text" disabled={busy} onClick={() => { setConfirm(false); setConfirmDelete(true); }}>
+              <Trash2 size={14} />
+              Delete visit
+            </button>
+          )}
+          {v.status === "Scheduled" && (
+            <>
+              <button className="btn secondary" onClick={() => { setConfirmDelete(false); setConfirm(true); }}>
+                Cancel visit
+              </button>
+              <button
+                disabled={busy}
+                className="btn primary"
+                onClick={async () => {
+                  const r = await act("visit.status", { id, status: "Completed" });
+                  if (r.ok) close();
+                }}
+              >
+                <CheckCheck size={15} />
+                Mark completed
+              </button>
+            </>
+          )}
         </div>
       )}
     </Modal>
   );
 }
 export default function Dialogs() {
-  const { data, modal, close, open, act, go, openLead, busy } = useCRM();
+  const { data, modal, close, open, act, go, openLead } = useCRM();
   const [cat, setCat] = useState<string>("Residential");
   const [type, setType] = useState<string>("Apartment");
   const [initProp, setInitProp] = useState(0);
@@ -853,7 +913,7 @@ export default function Dialogs() {
             required
             maxLength={120}
             autoComplete="name"
-           defaultValue={editingProperty?.name}/>
+          />
         </label>
         <div className="form-grid">
           <label className="field">
@@ -1067,10 +1127,10 @@ export default function Dialogs() {
           <label className="field">Price (₹ lakh) <em>*</em><input required type="number" min="0.01" max="200000" step="0.01" name="price" placeholder="120"  defaultValue={editingProperty ? editingProperty.price/100000 : undefined}/></label>
           <label className="field">Neighborhood / locality<input required name="location" defaultValue={editingProperty?.location} placeholder="Baner" maxLength={100} /></label>
           <label className="field">City<input required name="city" defaultValue={editingProperty?.city || data.business.city || "Pune"} maxLength={100} /></label>
-          {cat === "Residential" && <label className="field">Bedrooms<input type="number" name="beds" required min="1" max="30" defaultValue="3" /></label>}
-          {cat === "Residential" && <label className="field">Bathrooms<input type="number" name="baths" required min="1" max="30" defaultValue="2" /></label>}
-          {cat !== "Residential" && <label className="field">Bathrooms<input type="number" name="baths" min="0" max="30" defaultValue="0" /></label>}
-          {cat !== "Residential" && <label className="field">Bedrooms<input type="number" name="beds" min="0" max="30" defaultValue="0" /></label>}
+          {cat === "Residential" && <label className="field">Bedrooms<input key={`beds-res-${editingProperty?.id || "new"}`} type="number" name="beds" required min="1" max="30" defaultValue={editingProperty?.beds ?? 3} /></label>}
+          {cat === "Residential" && <label className="field">Bathrooms<input key={`baths-res-${editingProperty?.id || "new"}`} type="number" name="baths" required min="1" max="30" defaultValue={editingProperty?.baths ?? 2} /></label>}
+          {cat !== "Residential" && <label className="field">Bathrooms<input key={`baths-other-${editingProperty?.id || "new"}`} type="number" name="baths" min="0" max="30" defaultValue={editingProperty?.baths ?? 0} /></label>}
+          {cat !== "Residential" && <label className="field">Bedrooms<input key={`beds-other-${editingProperty?.id || "new"}`} type="number" name="beds" min="0" max="30" defaultValue={editingProperty?.beds ?? 0} /></label>}
           <label className="field">Built-up area (sq ft) <em>*</em><input type="number" min="1" max="1000000" required name="area" placeholder="1,800"  defaultValue={editingProperty?.area}/></label>
           <label className="field">Carpet area (sq ft)<input type="number" min="0" max="1000000" name="carpetArea" placeholder="1,450"  defaultValue={editingProperty?.carpetArea || undefined}/></label>
           <label className="field">Possession<input name="possession" placeholder="Ready to move / Dec 2027" maxLength={60}  defaultValue={editingProperty?.possession}/></label>
@@ -1081,14 +1141,14 @@ export default function Dialogs() {
         </div>
         <label className="field">
           Description
-          <textarea name="description" rows={2} maxLength={1500} placeholder={cat === "Residential" ? "What makes this home special?" : "Suitability, frontage, approvals, anchor tenants..."} />
+          <textarea name="description" rows={2} maxLength={1500} defaultValue={editingProperty?.description} placeholder={cat === "Residential" ? "What makes this home special?" : "Suitability, frontage, approvals, anchor tenants..."} />
         </label>
         <div className="field">
           Choose a cover photo
           <div className="photo-picker">
             {["palm-grove", "skyline", "cedar", "parkside", "olive", "brookfield"].map((i, n) => (
               <label key={i}>
-                <input type="radio" name="image" value={i} defaultChecked={n === 0}  defaultValue={editingProperty?.image?.replace("/images/","").replace(".jpg","") || "cedar"}/>
+                <input type="radio" name="image" value={i} defaultChecked={editingProperty ? editingProperty.image === "/images/" + i + ".jpg" : n === 0} />
                 <img src={`/images/${i}.jpg`} alt={`Cover option ${n + 1}`} />
               </label>
             ))}
@@ -1106,32 +1166,56 @@ export default function Dialogs() {
         </div>
       </FormModal>
     );
-  if (kind === "addMember")
+  if (kind === "addMember") {
+    if (data.currentMember.role !== "Admin") return null;
     return (
       <FormModal
         title="Add team member"
-        subtitle="Create a team profile and choose a workspace role."
+        subtitle="Create a team profile, login credentials, and workspace role."
         submit="Add member"
         onSave={(f) => act("member.add", f)}
       >
         <label className="field">
-          Full name
+          Full name <em>*</em>
           <input name="name" required placeholder="Full name" maxLength={120} />
         </label>
         <label className="field">
-          Email address
+          Username <em>*</em>
+          <input
+            name="username"
+            required
+            minLength={3}
+            maxLength={50}
+            pattern="[a-zA-Z0-9._-]+"
+            placeholder="e.g. rahul.sharma"
+          />
+        </label>
+        <label className="field">
+          Email address <small>Optional</small>
           <input
             type="email"
             name="email"
-            required
+            maxLength={250}
             placeholder="advisor@yourcompany.com"
           />
         </label>
         <label className="field">
+          Sign-in password <small>Optional · min 8 characters with letters and numbers</small>
+          <input
+            type="password"
+            name="password"
+            autoComplete="new-password"
+            minLength={8}
+            maxLength={128}
+            placeholder="Leave blank to add without sign-in"
+          />
+        </label>
+        <label className="field">
           Workspace role
-          <select name="role">
+          <select name="role" defaultValue="Staff">
             <option>Staff</option>
             <option>Channel Partner</option>
+            <option>Admin</option>
           </select>
         </label>
         <div className="form-tip">
@@ -1141,6 +1225,7 @@ export default function Dialogs() {
         </div>
       </FormModal>
     );
+  }
   if (kind === "followupSettings")
     return (
       <FormModal
@@ -1222,25 +1307,12 @@ export default function Dialogs() {
           <div className="workspace-detail">
             <Avatar name={m.name} color={m.color} size={60} />
             <h2>{m.name}</h2>
-            <p>{m.email}</p>
+            <p>{m.username || m.email}{m.username && m.email ? ` · ${m.email}` : ""}</p>
             <span className="role-label">{m.role}</span>
           </div>
           <p className="description">
-            {data.privateAccess
-              ? "This team member manages the opportunities assigned to their workspace account."
-              : "Switch to this member’s view to explore their assigned pipeline, leads, and visits in this sample workspace."}
+            This team member manages the opportunities assigned to their workspace account.
           </p>
-          {!data.privateAccess && (
-            <button
-              className="btn primary full"
-              disabled={busy}
-              onClick={async () => {
-                if ((await act("view.switch", { id })).ok) go("Dashboard");
-              }}
-            >
-              Open {m.role.toLowerCase()} dashboard <ArrowRight size={14} />
-            </button>
-          )}
         </div>
       </Modal>
     );

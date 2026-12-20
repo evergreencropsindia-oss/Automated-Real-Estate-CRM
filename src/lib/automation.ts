@@ -1,31 +1,40 @@
-import { db } from "@/db";
-import { activities, leads, members, properties, settings } from "@/db/schema";
-import { and, asc, eq, ne, notInArray } from "drizzle-orm";
 import { getBusiness, linkClientForLead, nextOwner } from "./business";
-import { DAY, due, matches, money, type Lead } from "./model";
-import { ensureWorkspace } from "./workspace";
 import { openDealTask } from "./deal-task";
+import { COLORS, DAY, due, matches, money, type Lead } from "./model";
+import { sheetsConfigured, updateRowById } from "./sheets-db";
+import {
+  createActivity,
+  createActivityIfNew,
+  createLeadIfNew,
+  findMemberById,
+  getSettings,
+  listLeads,
+  listMembersRaw,
+  listProperties,
+  updateLead,
+} from "./sheets-store";
+import { ensureWorkspace } from "./workspace";
 
 export const graphVersion = () => process.env.META_GRAPH_VERSION || "v23.0";
+
 export async function sendWhatsApp(
   lead: Lead,
   body: string,
   kind = "outbound",
   dedupe?: string,
   template?: string,
-) {
-  const [record] = await db
-    .insert(activities)
-    .values({
-      leadId: lead.id,
-      kind,
-      body,
-      status: "Preparing",
-      externalId: dedupe,
-    })
-    .onConflictDoNothing()
-    .returning();
+): Promise<string> {
+  const record = await createActivityIfNew({
+    leadId: lead.id,
+    clientId: lead.clientId,
+    memberId: lead.memberId,
+    kind,
+    body,
+    status: "Preparing",
+    externalId: dedupe ?? null,
+  });
   if (!record) return "Already processed";
+
   let status = "Draft";
   const withinSession =
     !!lead.lastInboundAt && Date.now() - Date.parse(lead.lastInboundAt) < DAY;
@@ -76,48 +85,46 @@ export async function sendWhatsApp(
       status = "Failed";
     }
   }
-  await db
-    .update(activities)
-    .set({ status })
-    .where(eq(activities.id, record.id));
-  if (status === "Sent")
-    await db
-      .update(leads)
-      .set({ lastContactAt: new Date().toISOString() })
-      .where(eq(leads.id, lead.id));
+
+  await updateRowById("Activities", String(record.id), { status });
+  if (status === "Sent") {
+    await updateLead(lead.id, { lastContactAt: new Date().toISOString() });
+  }
   return status;
 }
+
 export async function receiveReply(
   lead: Lead,
   body: string,
   externalId: string,
-) {
-  const [saved] = await db
-    .insert(activities)
-    .values({
-      leadId: lead.id,
-      kind: "inbound",
-      body,
-      externalId,
-      status: "Received",
-    })
-    .onConflictDoNothing()
-    .returning();
+): Promise<string> {
+  const saved = await createActivityIfNew({
+    leadId: lead.id,
+    clientId: lead.clientId,
+    memberId: lead.memberId,
+    kind: "inbound",
+    body,
+    externalId,
+    status: "Received",
+  });
   if (!saved) return "Already processed";
-  const [prefs] = await db.select().from(settings).limit(1);
+
+  const prefs = await getSettings();
   const stamp = new Date().toISOString();
   if (/^(stop|unsubscribe|opt out)\b/i.test(body.trim())) {
-    await db
-      .update(leads)
-      .set({ consent: false, lastInboundAt: stamp })
-      .where(eq(leads.id, lead.id));
-    await db.insert(activities).values({
+    await updateLead(lead.id, { consent: false, lastInboundAt: stamp });
+    await createActivity({
       leadId: lead.id,
+      clientId: lead.clientId,
+      memberId: lead.memberId,
       kind: "event",
       body: "Contact opted out. Automated follow-ups are disabled for this lead.",
+      status: "Recorded",
+      externalId: null,
     });
     return "Opt-out saved";
   }
+
   const updates: Partial<Lead> = {
     lastInboundAt: stamp,
     unread: true,
@@ -125,31 +132,34 @@ export async function receiveReply(
   };
   if (/^(yes|start|opt in)\b/i.test(body.trim())) updates.consent = true;
   if (!prefs.qualify) {
-    await db.update(leads).set(updates).where(eq(leads.id, lead.id));
+    await updateLead(lead.id, updates);
     return "Reply recorded";
   }
-  const catalog = await db.select().from(properties);
+
+  const catalog = await listProperties();
   const budget = body.match(
     /(?:₹\s*|rs\.?\s*|inr\s*)?(\d+(?:\.\d+)?)\s*(crores?|cr\b|lakhs?|lacs?|l\b)/i,
   );
   const rawBudget = body.match(/(?:budget[\s:₹]*(?:is\s+)?|₹\s*)([\d,]{5,})/i);
-  if (budget)
+  if (budget) {
     updates.budget = Math.min(
       2000000000,
       Math.round(Number(budget[1]) * (/^c/i.test(budget[2]) ? 1e7 : 1e5)),
     );
-  else if (rawBudget)
+  } else if (rawBudget) {
     updates.budget = Math.min(
       2000000000,
       Number(rawBudget[1].replaceAll(",", "")),
     );
+  }
   const area = body.match(/([\d,]+)\s*(?:sq\.?\s*ft|square feet|sqft)/i);
-  if (area)
+  if (area) {
     updates.area = Math.min(1000000, Number(area[1].replaceAll(",", "")));
+  }
   const rooms = body.match(/(\d+)\s*(?:bhk|bed(?:room)?s?)/i);
   if (rooms) updates.beds = Math.min(30, Number(rooms[1]));
   const place = [...new Set(catalog.flatMap((p) => [p.location, p.city]))].find(
-    (p) => body.toLowerCase().includes(p.toLowerCase()),
+    (p) => p && body.toLowerCase().includes(p.toLowerCase()),
   );
   const namedPlace = body.match(
     /(?:location\s*:\s*|located in\s+|looking in\s+)([A-Za-z][A-Za-z\s-]{1,45})(?:[,.!\n]|$)/i,
@@ -161,32 +171,38 @@ export async function receiveReply(
     profile.location &&
     profile.beds &&
     lead.stage === "New"
-  )
+  ) {
     updates.stage = "Interested";
-  const [updated] = await db
-    .update(leads)
-    .set(updates)
-    .where(eq(leads.id, lead.id))
-    .returning();
+  }
+
+  const updated = (await updateLead(lead.id, updates)) ?? {
+    ...lead,
+    ...updates,
+  };
   let response = "";
-  if (!updated.budget)
+  if (!updated.budget) {
     response = `Thanks, ${lead.name.split(" ")[0]}! What budget do you have in mind? For example, ₹90 lakh or ₹1.5 crore.`;
-  else if (!updated.location)
+  } else if (!updated.location) {
     response = `Got it — ${money(updated.budget)}. Which neighborhood would you prefer? Reply with “Location: Whitefield”, for example.`;
-  else if (!updated.beds)
+  } else if (!updated.beds) {
     response = `How many bedrooms do you need in ${updated.location}? You can also add a minimum area, like “3 BHK, 1500 sqft”.`;
-  else if (prefs.matching) {
+  } else if (prefs.matching) {
     const found = matches(updated, catalog).slice(0, 3);
     response = found.length
       ? `Here are homes that match your requirements:\n\n${found.map((p, i) => `${i + 1}. ${p.name} — ${money(p.price)}\n${p.beds} BHK · ${p.area.toLocaleString()} sq ft · ${p.location}`).join("\n\n")}\n\nWhich home would you like to visit? Your advisor can arrange a convenient time.`
       : "Your requirements are saved. We don’t have an exact match right now; your advisor will help you explore alternatives.";
-  } else
+  } else {
     response =
       "Your property requirements are saved. Your advisor will be in touch with the next steps.";
+  }
   return sendWhatsApp(updated, response, "outbound", `reply:${externalId}`);
 }
-export async function followupLead(lead: Lead, manual = false) {
-  const [prefs] = await db.select().from(settings).limit(1);
+
+export async function followupLead(
+  lead: Lead,
+  manual = false,
+): Promise<string> {
+  const prefs = await getSettings();
   if (!prefs.followup && !manual) return "Paused";
   if (!due(lead, prefs.followupDays)) return "Not due";
   const anchor = Math.max(
@@ -200,27 +216,23 @@ export async function followupLead(lead: Lead, manual = false) {
     `followup:${lead.id}:${anchor}`,
     process.env.WHATSAPP_FOLLOWUP_TEMPLATE,
   );
-  if (status !== "Failed")
-    await db
-      .update(leads)
-      .set({ lastFollowupAt: new Date().toISOString() })
-      .where(eq(leads.id, lead.id));
+  if (status !== "Failed") {
+    await updateLead(lead.id, { lastFollowupAt: new Date().toISOString() });
+  }
   return status;
 }
-export async function runFollowups() {
+
+export async function runFollowups(): Promise<{ processed: number }> {
+  if (!sheetsConfigured()) return { processed: 0 };
   await ensureWorkspace();
-  const [prefs] = await db.select().from(settings).limit(1);
+  const prefs = await getSettings();
   if (!prefs.followup) return { processed: 0 };
-  const candidates = await db
-    .select()
-    .from(leads)
-    .where(
-      and(
-        eq(leads.consent, true),
-        eq(leads.demo, false),
-        notInArray(leads.stage, ["Deal closed", "Cancelled"]),
-      ),
-    );
+  const candidates = (await listLeads()).filter(
+    (l) =>
+      l.consent &&
+      !l.demo &&
+      !["Deal closed", "Cancelled"].includes(l.stage),
+  );
   let processed = 0;
   for (const lead of candidates
     .filter((l) => due(l, prefs.followupDays))
@@ -230,6 +242,7 @@ export async function runFollowups() {
   }
   return { processed };
 }
+
 export async function capture(input: {
   name: string;
   email?: string;
@@ -243,25 +256,17 @@ export async function capture(input: {
   budget?: number;
   beds?: number;
   area?: number;
-}) {
+}): Promise<Lead | null> {
   await ensureWorkspace();
   const profile = await getBusiness();
   const owner = input.memberId
-    ? (
-        await db
-          .select()
-          .from(members)
-          .where(eq(members.id, input.memberId))
-          .limit(1)
-      )[0]
+    ? await findMemberById(input.memberId)
     : await nextOwner(input.location || "");
-  const [placeholder] = await db
-    .select({ id: members.id })
-    .from(members)
-    .orderBy(asc(members.id))
-    .limit(1);
+  const roster = await listMembersRaw();
+  const placeholder = roster[0];
   const memberId = owner?.id || placeholder?.id;
   if (!memberId) return null;
+
   const phone = (input.phone || "").replace(/[^+\d]/g, "").slice(0, 20);
   const email = (input.email || "").slice(0, 250);
   const master = await linkClientForLead({
@@ -277,27 +282,43 @@ export async function capture(input: {
     area: input.area,
     demo: input.demo,
   });
-  const [lead] = await db
-    .insert(leads)
-    .values({
-      ...input,
-      name: input.name.slice(0, 120),
-      email,
-      phone,
-      memberId,
-      clientId: master?.id ?? null,
-      consent: input.consent === true,
-    })
-    .onConflictDoNothing()
-    .returning();
+
+  const lead = await createLeadIfNew({
+    name: input.name.slice(0, 120),
+    email,
+    phone,
+    source: input.source,
+    stage: "New",
+    budget: Math.max(0, Number(input.budget) || 0),
+    location: input.location || "",
+    beds: Math.max(0, Number(input.beds) || 0),
+    area: Math.max(0, Number(input.area) || 0),
+    memberId,
+    color: COLORS[Math.floor(Math.random() * COLORS.length)],
+    clientId: master?.id ?? null,
+    unread: true,
+    consent: input.consent === true,
+    demo: input.demo === true,
+    externalId: input.externalId,
+    lastInboundAt: null,
+    lastContactAt: null,
+    lastFollowupAt: null,
+  });
   if (!lead) return null;
-  await db.insert(activities).values({
+
+  await createActivity({
     leadId: lead.id,
+    clientId: master?.id ?? null,
+    memberId,
     kind: "event",
     body: `Lead captured from ${input.source}. Matched to master client #${master?.id ?? "new"}.`,
+    status: "Recorded",
+    externalId: null,
   });
-  const [prefs] = await db.select().from(settings).limit(1);
-  if (prefs.qualify && lead.consent && lead.phone)
+  await openDealTask(lead, memberId);
+
+  const prefs = await getSettings();
+  if (prefs.qualify && lead.consent && lead.phone) {
     await sendWhatsApp(
       lead,
       (
@@ -308,5 +329,6 @@ export async function capture(input: {
       `welcome:${lead.id}`,
       process.env.WHATSAPP_WELCOME_TEMPLATE,
     );
+  }
   return lead;
 }

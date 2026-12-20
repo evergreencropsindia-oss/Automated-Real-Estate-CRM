@@ -6,7 +6,9 @@ import {
 } from "@/lib/access";
 import { ensureWorkspace } from "@/lib/workspace";
 import { NextRequest, NextResponse } from "next/server";
+
 const attempts = new Map<string, { n: number; until: number }>();
+
 function sameOrigin(req: NextRequest) {
   const origin = req.headers.get("origin");
   return (
@@ -16,13 +18,15 @@ function sameOrigin(req: NextRequest) {
     )
   );
 }
+
 export async function POST(req: NextRequest) {
-  if (!sameOrigin(req))
+  if (!sameOrigin(req)) {
     return NextResponse.json(
       { error: "Invalid request origin." },
       { status: 403 },
     );
-  if (!privateAccessEnabled() || !accessReady())
+  }
+  if (!privateAccessEnabled() || !accessReady()) {
     return NextResponse.json(
       {
         error:
@@ -30,28 +34,32 @@ export async function POST(req: NextRequest) {
       },
       { status: 503 },
     );
+  }
   const input = await req.json().catch(() => ({}));
-  const email = String(input.email || "")
+  const identifier = String(input.username || input.email || "")
     .slice(0, 250)
     .trim()
     .toLowerCase();
   const password = String(input.password || "");
-  if (!email || !password || password.length > 512)
+  if (!identifier || !password || password.length > 512) {
     return NextResponse.json(
-      { error: "Enter a valid email and password." },
+      { error: "Enter a valid username or email and password." },
       { status: 400 },
     );
+  }
+
   const now = Date.now();
   for (const [key, v] of attempts) if (v.until < now) attempts.delete(key);
   const scope = [
-    `email:${email}`,
+    `id:${identifier}`,
     `ip:${req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local"}`,
   ];
-  if (scope.some((key, i) => (attempts.get(key)?.n || 0) >= (i ? 30 : 8)))
+  if (scope.some((key, i) => (attempts.get(key)?.n || 0) >= (i ? 30 : 8))) {
     return NextResponse.json(
       { error: "Too many attempts. Please try again in 15 minutes." },
       { status: 429, headers: { "Retry-After": "900" } },
     );
+  }
   for (const key of scope) {
     const previous = attempts.get(key);
     attempts.set(key, {
@@ -59,14 +67,17 @@ export async function POST(req: NextRequest) {
       until: previous?.until || now + 900000,
     });
   }
+
   await ensureWorkspace();
-  const verified = await authenticate(email, password);
-  if (!verified)
+  const verified = await authenticate(identifier, password);
+  if (!verified) {
     return NextResponse.json(
-      { error: "The email or password is incorrect." },
+      { error: "The username/email or password is incorrect." },
       { status: 401 },
     );
+  }
   attempts.delete(scope[0]);
+
   const res = NextResponse.json({ ok: true });
   res.cookies.set("estateflow-session", issueSession(verified), {
     httpOnly: true,
@@ -79,12 +90,14 @@ export async function POST(req: NextRequest) {
   });
   return res;
 }
+
 export async function DELETE(req: NextRequest) {
-  if (!sameOrigin(req))
+  if (!sameOrigin(req)) {
     return NextResponse.json(
       { error: "Invalid request origin." },
       { status: 403 },
     );
+  }
   const res = NextResponse.json({ ok: true });
   res.cookies.delete("estateflow-session");
   res.cookies.delete("estateflow-view");

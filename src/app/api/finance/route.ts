@@ -1,11 +1,3 @@
-import { db } from "@/db";
-import {
-  audit,
-  lenders,
-  loanApplications,
-  loanProfiles,
-  vaultDocuments,
-} from "@/db/schema";
 import {
   clean,
   financeContext,
@@ -17,7 +9,6 @@ import {
   requireCondition,
   saveLoanProfile,
 } from "@/lib/finance-service";
-import { documentColumns } from "@/lib/finance-store";
 import { evaluateLender } from "@/lib/loan-eligibility";
 import {
   APPLICATION_STAGES,
@@ -29,10 +20,30 @@ import {
   csvList,
   docReadiness,
 } from "@/lib/loan-model";
-import { VERTICALS } from "@/lib/operations-model";
+import {
+  addAudit,
+  createLender,
+  createLoanApplication,
+  deleteLender,
+  deleteLoanApplication,
+  deleteLoanApplicationsByClientId,
+  deleteLoanProfilesByClientId,
+  deleteVaultDocument,
+  findLenderById,
+  findLoanApplicationByClientAndLender,
+  findLoanApplicationById,
+  findLoanProfileByClientId,
+  findVaultDocumentById,
+  listLoanApplications,
+  listVaultDocuments,
+  updateClient,
+  updateLender,
+  updateLoanApplication,
+  updateVaultDocument,
+} from "@/lib/sheets-store";
 import { loadWorkspace } from "@/lib/workspace";
-import { eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
+
 export async function POST(req: NextRequest) {
   try {
     guardOrigin(req);
@@ -40,6 +51,7 @@ export async function POST(req: NextRequest) {
     const { action, payload: p = {} } = await req.json();
     let id: number | undefined;
     let message = "Changes saved";
+
     if (action === "loan.save") {
       ctx.loanAccess();
       ctx.allow("manageLoans");
@@ -47,6 +59,24 @@ export async function POST(req: NextRequest) {
       const saved = await saveLoanProfile(c.id, normalizeLoan(p), ctx.user);
       id = saved.id;
       message = "Loan profile saved — lender matches recalculated";
+    } else if (action === "loan.delete") {
+      ctx.loanAccess();
+      ctx.allow("manageLoans");
+      const c = await ctx.client(numberInput(p.clientId, "Client", 1));
+      await deleteLoanApplicationsByClientId(c.id);
+      await deleteLoanProfilesByClientId(c.id);
+      await updateClient(c.id, {
+        homeLoan: false,
+        updatedAt: new Date().toISOString(),
+      });
+      await financeEvent(
+        c.id,
+        ctx.user,
+        "profile",
+        "Loan profile and linked applications deleted.",
+      );
+      id = c.id;
+      message = "Loan profile deleted";
     } else if (action === "lender.save") {
       ctx.allow("manageLenders");
       const name = clean(p.name, 100);
@@ -73,11 +103,12 @@ export async function POST(req: NextRequest) {
         docs.length && docs.every((v) => DOCUMENT_TYPES.includes(v as never)),
         "Select valid required document categories.",
       );
+      const now = new Date().toISOString();
       const values = {
         name,
         purposes: purposes.join(", "),
         kind: ["Bank", "Housing finance", "NBFC", "Financer"].includes(p.kind)
-          ? p.kind
+          ? (p.kind as string)
           : "Bank",
         product: clean(p.product, 120) || "Home loan",
         rateBps: numberInput(
@@ -141,8 +172,8 @@ export async function POST(req: NextRequest) {
         turnaroundDays: numberInput(p.turnaroundDays, "Turnaround", 1, 90),
         notes: clean(p.notes, 2000),
         active: p.active !== false,
-        reviewedAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        reviewedAt: now,
+        updatedAt: now,
       };
       requireCondition(
         values.maxAmount >= values.minAmount,
@@ -158,48 +189,70 @@ export async function POST(req: NextRequest) {
         "Enter a valid lender contact email.",
       );
       if (p.id) {
-        const [existing] = await db
-          .select()
-          .from(lenders)
-          .where(eq(lenders.id, numberInput(p.id, "Lender", 1)));
+        const existing = await findLenderById(numberInput(p.id, "Lender", 1));
         requireCondition(existing, "Lender not found.", 404);
-        await db.update(lenders).set(values).where(eq(lenders.id, existing.id));
+        await updateLender(existing.id, values);
         id = existing.id;
       } else {
-        const [created] = await db.insert(lenders).values(values).returning();
+        const created = await createLender({
+          ...values,
+          verticals: "Real estate",
+          minAnnualTurnover: 0,
+          minBusinessMonths: 0,
+          commodities: "All commodities",
+          collateralTypes: "All collateral",
+          color: clean(p.color, 20) || "sage",
+          demo: false,
+        });
         id = created.id;
       }
-      await db
-        .insert(audit)
-        .values({
-          actorId: ctx.user.id,
-          actorName: ctx.user.name,
-          action: "Lender norms updated",
-          detail: `${values.name}: eligibility norms updated. Client matches recalculate from the current policy.`,
-        });
+      await addAudit(
+        ctx.user.id,
+        ctx.user.name,
+        "Lender norms updated",
+        `${values.name}: eligibility norms updated. Client matches recalculate from the current policy.`,
+      );
       message = "Lender policy saved — matches now use these norms";
     } else if (action === "lender.toggle") {
       ctx.allow("manageLenders");
       const lenderId = numberInput(p.id, "Lender", 1);
-      await db
-        .update(lenders)
-        .set({ active: p.active === true, updatedAt: new Date().toISOString() })
-        .where(eq(lenders.id, lenderId));
+      const existing = await findLenderById(lenderId);
+      requireCondition(existing, "Lender not found.", 404);
+      await updateLender(lenderId, {
+        active: p.active === true,
+        updatedAt: new Date().toISOString(),
+      });
       message = p.active
         ? "Lender activated for matching"
         : "Lender paused — excluded from new matches";
+    } else if (action === "lender.delete") {
+      ctx.allow("manageLenders");
+      const lenderId = numberInput(p.id, "Lender", 1);
+      const existing = await findLenderById(lenderId);
+      requireCondition(existing, "Lender not found.", 404);
+      const linkedApps = (await listLoanApplications()).filter(
+        (a) => a.lenderId === lenderId,
+      );
+      requireCondition(
+        linkedApps.length === 0,
+        "Cannot delete this lender because loan applications reference it. Pause the lender instead.",
+        400,
+      );
+      await deleteLender(lenderId);
+      await addAudit(
+        ctx.user.id,
+        ctx.user.name,
+        "Lender deleted",
+        `${existing.name} (${existing.product}) removed.`,
+      );
+      id = lenderId;
+      message = "Lender deleted";
     } else if (action === "loan.application.create") {
       ctx.loanAccess();
       ctx.allow("manageLoans");
       const c = await ctx.client(numberInput(p.clientId, "Client", 1));
-      const [profile] = await db
-        .select()
-        .from(loanProfiles)
-        .where(eq(loanProfiles.clientId, c.id));
-      const [lender] = await db
-        .select()
-        .from(lenders)
-        .where(eq(lenders.id, numberInput(p.lenderId, "Lender", 1)));
+      const profile = await findLoanProfileByClientId(c.id);
+      const lender = await findLenderById(numberInput(p.lenderId, "Lender", 1));
       requireCondition(
         c.homeLoan && profile,
         "Complete the client’s loan intake first.",
@@ -214,23 +267,27 @@ export async function POST(req: NextRequest) {
         match.status === "Strong match",
         "Complete the intake and resolve any failed policy checks before creating a lender application.",
       );
-      const [app] = await db
-        .insert(loanApplications)
-        .values({
-          clientId: c.id,
-          lenderId: lender.id,
-          requestedAmount: profile.requestedAmount,
-          rateBps: lender.rateBps,
-          tenureYears: profile.tenureYears,
-          createdById: ctx.user.id,
-        })
-        .onConflictDoNothing()
-        .returning();
+      const duplicate = await findLoanApplicationByClientAndLender(
+        c.id,
+        lender.id,
+      );
       requireCondition(
-        app,
+        !duplicate,
         "This client already has an application with this lender. Open Applications to update it.",
         409,
       );
+      const app = await createLoanApplication({
+        clientId: c.id,
+        lenderId: lender.id,
+        status: "Draft",
+        reference: "",
+        requestedAmount: profile.requestedAmount,
+        sanctionedAmount: 0,
+        rateBps: lender.rateBps,
+        tenureYears: profile.tenureYears,
+        notes: "",
+        createdById: ctx.user.id,
+      });
       id = app.id;
       await financeEvent(
         c.id,
@@ -242,10 +299,9 @@ export async function POST(req: NextRequest) {
     } else if (action === "loan.application.update") {
       ctx.loanAccess();
       ctx.allow("manageLoans");
-      const [app] = await db
-        .select()
-        .from(loanApplications)
-        .where(eq(loanApplications.id, numberInput(p.id, "Application", 1)));
+      const app = await findLoanApplicationById(
+        numberInput(p.id, "Application", 1),
+      );
       requireCondition(app, "Application not found.", 404);
       const c = await ctx.client(app.clientId);
       requireCondition(
@@ -272,14 +328,8 @@ export async function POST(req: NextRequest) {
         p.status === app.status || transitions[app.status]?.includes(p.status),
         "That stage change is not available. Follow the application workflow.",
       );
-      const [profile] = await db
-        .select()
-        .from(loanProfiles)
-        .where(eq(loanProfiles.clientId, c.id));
-      const [lender] = await db
-        .select()
-        .from(lenders)
-        .where(eq(lenders.id, app.lenderId));
+      const profile = await findLoanProfileByClientId(c.id);
+      const lender = await findLenderById(app.lenderId);
       requireCondition(
         profile && lender,
         "Loan intake or lender policy missing.",
@@ -293,10 +343,9 @@ export async function POST(req: NextRequest) {
           evaluateLender(profile, lender).status === "Strong match",
           "Resolve missing information or failed lender checks before submission.",
         );
-        const docs = await db
-          .select(documentColumns)
-          .from(vaultDocuments)
-          .where(eq(vaultDocuments.clientId, c.id));
+        const docs = (await listVaultDocuments()).filter(
+          (d) => d.clientId === c.id,
+        );
         requireCondition(
           docReadiness(
             profile,
@@ -341,17 +390,14 @@ export async function POST(req: NextRequest) {
               tenureYears: profile.tenureYears,
             }
           : {};
-      await db
-        .update(loanApplications)
-        .set({
-          ...snapshot,
-          status: p.status,
-          reference,
-          notes: clean(p.notes, 3000),
-          sanctionedAmount: sanctioned,
-          updatedAt: new Date().toISOString(),
-        })
-        .where(eq(loanApplications.id, app.id));
+      await updateLoanApplication(app.id, {
+        ...snapshot,
+        status: p.status,
+        reference,
+        notes: clean(p.notes, 3000),
+        sanctionedAmount: sanctioned,
+        updatedAt: new Date().toISOString(),
+      });
       await financeEvent(
         c.id,
         ctx.user,
@@ -359,17 +405,33 @@ export async function POST(req: NextRequest) {
         `${lender.name} application updated from ${app.status} to ${p.status}. Advisor-tracked status; no automatic bank submission.`,
       );
       message = "Application tracking updated";
+    } else if (action === "loan.application.delete") {
+      ctx.loanAccess();
+      ctx.allow("manageLoans");
+      const app = await findLoanApplicationById(
+        numberInput(p.id, "Application", 1),
+      );
+      requireCondition(app, "Application not found.", 404);
+      await ctx.client(app.clientId);
+      await deleteLoanApplication(app.id);
+      await financeEvent(
+        app.clientId,
+        ctx.user,
+        "application",
+        `Loan application #${app.id} deleted.`,
+      );
+      id = app.id;
+      message = "Loan application deleted";
     } else if (action === "document.review" || action === "document.delete") {
       ctx.allow("viewVault");
       ctx.allow("reviewDocuments");
-      const [doc] = await db
-        .select(documentColumns)
-        .from(vaultDocuments)
-        .where(eq(vaultDocuments.id, numberInput(p.id, "Document", 1)));
+      const doc = await findVaultDocumentById(
+        numberInput(p.id, "Document", 1),
+      );
       requireCondition(doc, "Document not found.", 404);
       await ctx.client(doc.clientId);
       if (action === "document.delete") {
-        await db.delete(vaultDocuments).where(eq(vaultDocuments.id, doc.id));
+        await deleteVaultDocument(doc.id);
         await financeEvent(
           doc.clientId,
           ctx.user,
@@ -393,15 +455,12 @@ export async function POST(req: NextRequest) {
             Date.parse(doc.expiresAt) > Date.now(),
           "An expired document cannot be verified. Upload an updated copy.",
         );
-        await db
-          .update(vaultDocuments)
-          .set({
-            status: p.status,
-            note,
-            reviewedById: ctx.user.id,
-            updatedAt: new Date().toISOString(),
-          })
-          .where(eq(vaultDocuments.id, doc.id));
+        await updateVaultDocument(doc.id, {
+          status: p.status,
+          note,
+          reviewedById: ctx.user.id,
+          updatedAt: new Date().toISOString(),
+        });
         await financeEvent(
           doc.clientId,
           ctx.user,
@@ -410,7 +469,10 @@ export async function POST(req: NextRequest) {
         );
         message = "Document review saved";
       }
-    } else throw new Error("Unknown finance action");
+    } else {
+      throw new Error("Unknown finance action");
+    }
+
     return Response.json({
       ok: true,
       id,

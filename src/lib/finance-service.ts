@@ -1,12 +1,3 @@
-import { db } from "@/db";
-import {
-  clients,
-  financeEvents,
-  loanProfiles,
-  members,
-  permissions,
-} from "@/db/schema";
-import { and, eq } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { resolveViewer } from "./access";
 import { EMPLOYMENTS, PROPERTY_TYPES, PURPOSES } from "./loan-model";
@@ -15,7 +6,16 @@ import {
   defaultPermission,
   type Permission,
 } from "./permissions";
+import {
+  addFinanceEvent,
+  findClientById,
+  findMemberById,
+  getPermissionsMatrix,
+  updateClient,
+  upsertLoanProfile,
+} from "./sheets-store";
 import { ensureWorkspace } from "./workspace";
+
 export class FinanceError extends Error {
   constructor(
     message: string,
@@ -24,6 +24,7 @@ export class FinanceError extends Error {
     super(message);
   }
 }
+
 export function requireCondition(
   ok: unknown,
   message: string,
@@ -31,10 +32,12 @@ export function requireCondition(
 ): asserts ok {
   if (!ok) throw new FinanceError(message, status);
 }
+
 export const clean = (v: unknown, max = 500) =>
   String(v ?? "")
     .trim()
     .slice(0, max);
+
 export function numberInput(
   v: unknown,
   label: string,
@@ -48,6 +51,7 @@ export function numberInput(
   );
   return Math.round(n);
 }
+
 export function normalizeLoan(p: Record<string, unknown>) {
   const age = numberInput(p.age, "Age", 0, 80),
     creditScore = numberInput(p.creditScore, "Credit score", 0, 900);
@@ -109,23 +113,20 @@ export function normalizeLoan(p: Record<string, unknown>) {
     notes: clean(p.notes, 2000),
   };
 }
+
 export async function saveLoanProfile(
   clientId: number,
   p: ReturnType<typeof normalizeLoan>,
   actor: { id: number; name: string },
 ) {
-  const [profile] = await db
-    .insert(loanProfiles)
-    .values({ clientId, ...p })
-    .onConflictDoUpdate({
-      target: loanProfiles.clientId,
-      set: { ...p, updatedAt: new Date().toISOString() },
-    })
-    .returning();
-  await db
-    .update(clients)
-    .set({ homeLoan: true, updatedAt: new Date().toISOString() })
-    .where(eq(clients.id, clientId));
+  const profile = await upsertLoanProfile(clientId, {
+    ...p,
+    updatedAt: new Date().toISOString(),
+  });
+  await updateClient(clientId, {
+    homeLoan: true,
+    updatedAt: new Date().toISOString(),
+  });
   await financeEvent(
     clientId,
     actor,
@@ -134,16 +135,22 @@ export async function saveLoanProfile(
   );
   return profile;
 }
+
 export async function financeEvent(
   clientId: number | null,
   actor: { id: number; name: string },
   kind: string,
   body: string,
 ) {
-  await db
-    .insert(financeEvents)
-    .values({ clientId, actorId: actor.id, actorName: actor.name, kind, body });
+  await addFinanceEvent({
+    clientId,
+    actorId: actor.id,
+    actorName: actor.name,
+    kind,
+    body,
+  });
 }
+
 export async function financeContext(req: NextRequest) {
   const viewer = await resolveViewer(req.cookies);
   requireCondition(
@@ -152,28 +159,14 @@ export async function financeContext(req: NextRequest) {
     401,
   );
   await ensureWorkspace();
-  const [user] = await db
-    .select()
-    .from(members)
-    .where(
-      and(
-        viewer ? eq(members.id, viewer) : undefined,
-        eq(members.active, true),
-      ),
-    )
-    .orderBy(members.id)
-    .limit(1);
-  requireCondition(user, "This account is not active.", 403);
+  const user = await findMemberById(viewer);
+  requireCondition(user && user.active, "This account is not active.", 403);
+  const matrix = user.role === "Admin" ? [] : await getPermissionsMatrix();
   const p =
     user.role === "Admin"
       ? adminPermission()
-      : (
-          await db
-            .select()
-            .from(permissions)
-            .where(eq(permissions.role, user.role))
-            .limit(1)
-        )[0] || defaultPermission(user.role);
+      : matrix.find((r) => r.role === user.role) ||
+        defaultPermission(user.role);
   const allow = (key: keyof Permission) =>
     requireCondition(
       p[key] === true,
@@ -185,11 +178,7 @@ export async function financeContext(req: NextRequest) {
     allow("viewFinancials");
   };
   const client = async (id: number) => {
-    const [record] = await db
-      .select()
-      .from(clients)
-      .where(eq(clients.id, id))
-      .limit(1);
+    const record = await findClientById(id);
     requireCondition(record, "Client not found.", 404);
     requireCondition(
       p.viewAllClients || record.ownerId === user.id,
@@ -200,6 +189,7 @@ export async function financeContext(req: NextRequest) {
   };
   return { user, p, allow, loanAccess, client };
 }
+
 export function guardOrigin(req: NextRequest) {
   const origin = req.headers.get("origin");
   requireCondition(
@@ -211,6 +201,7 @@ export function guardOrigin(req: NextRequest) {
     403,
   );
 }
+
 export function financeFailure(error: unknown) {
   if (error instanceof FinanceError)
     return Response.json({ error: error.message }, { status: error.status });

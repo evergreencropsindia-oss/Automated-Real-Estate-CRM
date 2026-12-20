@@ -1,18 +1,9 @@
-import { db } from "@/db";
 import {
-  activities,
-  audit,
-  clients,
-  developers,
-  leads,
-  members,
-  permissions,
-  properties,
-  settings,
-  stageChanges,
-  visits,
-} from "@/db/schema";
-import { envManagedEmail, hashPassword, passwordProblem, privateAccessEnabled, resolveViewer } from "@/lib/access";
+  envManagedEmail,
+  hashPassword,
+  passwordProblem,
+  resolveViewer,
+} from "@/lib/access";
 import {
   capture,
   followupLead,
@@ -26,9 +17,16 @@ import {
   CLIENT_TYPES,
   linkClientForLead,
 } from "@/lib/business";
-import { normalizeLoan, saveLoanProfile } from "@/lib/finance-service";
 import { openDealTask } from "@/lib/deal-task";
-import { COLORS, money, SOURCES, STAGES, CATEGORY_TYPES, PROPERTY_CATEGORIES } from "@/lib/model";
+import { normalizeLoan, saveLoanProfile } from "@/lib/finance-service";
+import {
+  CATEGORY_TYPES,
+  COLORS,
+  money,
+  PROPERTY_CATEGORIES,
+  SOURCES,
+  STAGES,
+} from "@/lib/model";
 import {
   adminPermission,
   defaultPermission,
@@ -36,94 +34,183 @@ import {
   ROLES,
   type Permission,
 } from "@/lib/permissions";
+import { withSheetLock } from "@/lib/sheets-db";
+import {
+  addAudit,
+  createActivity,
+  createClient,
+  createLead,
+  createMember,
+  createProperty,
+  createStageChange,
+  createVisit,
+  deleteActivitiesByLeadId,
+  deleteClient,
+  deleteDealTasksByLeadId,
+  deleteFinanceEventsByClientId,
+  deleteLead,
+  deleteLoanApplicationsByClientId,
+  deleteLoanProfilesByClientId,
+  deleteMember,
+  deleteProperty,
+  deletePropertyPhotosByPropertyId,
+  deleteStageChangesByLeadId,
+  deleteVaultDocumentsByClientId,
+  deleteVisit,
+  deleteVisitsByLeadId,
+  findClientById,
+  findDeveloperById,
+  findLeadById,
+  findMemberById,
+  findPropertyById,
+  findVisitById,
+  getPermissionsMatrix,
+  getSettings,
+  listClients,
+  listDealTasks,
+  listLeads,
+  listMembersRaw,
+  listTasks,
+  listVisits,
+  savePermissionRole,
+  saveSettings,
+  updateClient,
+  updateDealTask,
+  updateLead,
+  updateMember,
+  updateProperty,
+  updateTask,
+  updateVisit,
+  type MemberRow,
+} from "@/lib/sheets-store";
 import { ensureWorkspace, getMember, loadWorkspace } from "@/lib/workspace";
-import { and, eq, gte, inArray, lt, or, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 
 export const dynamic = "force-dynamic";
+
 const text = (v: unknown, max = 5000) =>
   String(v ?? "")
     .trim()
     .slice(0, max);
+
 const num = (v: unknown, max = 2000000000) =>
   Math.min(max, Math.max(0, Math.round(Number(v) || 0)));
+
 function demand(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
+
+const PROPERTY_PRESET_IMAGES = [
+  "palm-grove",
+  "skyline",
+  "cedar",
+  "parkside",
+  "olive",
+  "brookfield",
+];
+
+function resolvePropertyImage(
+  raw: unknown,
+  fallback = "/images/cedar.jpg",
+): string {
+  const s = text(raw, 300);
+  if (!s) return fallback;
+  if (PROPERTY_PRESET_IMAGES.includes(s)) return `/images/${s}.jpg`;
+  if (s.startsWith("/images/") || s.startsWith("/api/photos")) return s;
+  return fallback;
+}
+
 export async function GET(req: NextRequest) {
   const id = await resolveViewer(req.cookies);
-  if (id === null)
+  if (id === null) {
     return NextResponse.json(
       { error: "Please sign in to your private workspace." },
       { status: 401 },
     );
+  }
   return NextResponse.json(await loadWorkspace(id), {
     headers: { "Cache-Control": "no-store" },
   });
 }
+
 export async function POST(req: NextRequest) {
   const origin = req.headers.get("origin");
   if (
     origin &&
     new URL(origin).host !== req.headers.get("host") &&
     new URL(origin).host !== req.headers.get("x-forwarded-host")
-  )
+  ) {
     return NextResponse.json(
       { error: "This request must originate from your workspace." },
       { status: 403 },
     );
+  }
+
   try {
     const viewer = await resolveViewer(req.cookies);
-    if (viewer === null)
+    if (viewer === null) {
       return NextResponse.json(
         { error: "Your session expired. Sign in again." },
         { status: 401 },
       );
+    }
+
     const { action, payload: p = {} } = await req.json();
-    if (action === "view.switch" && privateAccessEnabled())
+
+    if (action === "view.switch") {
       return NextResponse.json(
         { error: "Live workspace accounts cannot switch identities." },
         { status: 403 },
       );
+    }
+
     await ensureWorkspace();
     const user = await getMember(viewer);
+    if (!user || !user.active) {
+      return NextResponse.json(
+        { error: "Your session expired. Sign in again." },
+        { status: 401 },
+      );
+    }
     const admin = user.role === "Admin";
+
+    if (
+      ["member.add", "member.edit", "member.update", "member.delete"].includes(
+        action,
+      ) &&
+      !admin
+    ) {
+      return NextResponse.json(
+        { error: "Only administrators can manage user accounts." },
+        { status: 403 },
+      );
+    }
+
     let id: number | undefined;
     let message = "Changes saved";
-    let viewId = user.id;
+
     let perms: Permission = admin
       ? adminPermission()
       : defaultPermission(user.role);
     if (!admin) {
-      const [stored] = await db
-        .select()
-        .from(permissions)
-        .where(eq(permissions.role, user.role))
-        .limit(1);
+      const matrix = await getPermissionsMatrix();
+      const stored = matrix.find((r) => r.role === user.role);
       if (stored) perms = stored;
     }
+
     const allow = (key: keyof Permission, what: string = String(key)) =>
       demand(
         perms[key] === true,
         `Your ${user.role} access does not include: ${String(what)}. Ask an administrator.`,
       );
+
     const log = async (actionName: string, detail: string) => {
-      await db
-        .insert(audit)
-        .values({
-          actorId: user.id,
-          actorName: user.name,
-          action: actionName,
-          detail,
-        });
+      await addAudit(user.id, user.name, actionName, detail);
     };
+
     const findClient = async (value: unknown) => {
-      const [client] = await db
-        .select()
-        .from(clients)
-        .where(eq(clients.id, num(value)))
-        .limit(1);
+      const client = await findClientById(num(value));
       demand(client, "Master client not found.");
       demand(
         perms.viewAllClients || client.ownerId === user.id,
@@ -131,30 +218,20 @@ export async function POST(req: NextRequest) {
       );
       return client;
     };
+
     const findLead = async (value: unknown) => {
-      const [lead] = await db
-        .select()
-        .from(leads)
-        .where(eq(leads.id, num(value)))
-        .limit(1);
+      const lead = await findLeadById(num(value));
       demand(
         lead && (admin || lead.memberId === user.id),
         "Lead not available in this workspace view.",
       );
       return lead;
     };
-    if (action === "view.switch") {
-      const [member] = await db
-        .select()
-        .from(members)
-        .where(eq(members.id, num(p.id)));
-      demand(member, "Team member not found.");
-      viewId = member.id;
-      message = `${member.role} dashboard opened`;
-    } else if (action === "lead.add") {
+
+    if (action === "lead.add") {
       demand(text(p.name, 120), "Enter a lead name.");
       const phone = text(p.phone, 30).replace(/[^+\d]/g, "");
-      const email = text(p.email, 250);
+      const email = text(p.email, 250).toLowerCase();
       demand(phone || email, "Add a phone number or email address.");
       demand(
         !phone || /^\+?\d{7,16}$/.test(phone),
@@ -164,33 +241,44 @@ export async function POST(req: NextRequest) {
         !email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email),
         "Enter a valid email address.",
       );
-      const [lead] = await db
-        .insert(leads)
-        .values({
-          name: text(p.name, 120),
-          phone,
-          email,
-          source: [...SOURCES, "Referral", "Manual", "WhatsApp"].includes(
-            p.source,
-          )
-            ? p.source
-            : "Manual",
-          memberId: admin && p.memberId ? num(p.memberId) : user.id,
-          budget: num(p.budget),
-          location: text(p.location, 100),
-          beds: num(p.beds, 30),
-          area: num(p.area, 1000000),
-          consent: p.consent === true,
-          color: COLORS[Math.floor(Math.random() * COLORS.length)],
-        })
-        .returning();
-      await db.insert(activities).values({
+
+      const memberId = admin && p.memberId ? num(p.memberId) : user.id;
+      const lead = await createLead({
+        name: text(p.name, 120),
+        phone,
+        email,
+        source: [...SOURCES, "Referral", "Manual", "WhatsApp"].includes(p.source)
+          ? p.source
+          : "Manual",
+        stage: "New",
+        memberId,
+        clientId: null,
+        budget: num(p.budget),
+        location: text(p.location, 100),
+        beds: num(p.beds, 30),
+        area: num(p.area, 1000000),
+        unread: true,
+        consent: p.consent === true,
+        demo: false,
+        externalId: null,
+        lastInboundAt: null,
+        lastContactAt: null,
+        lastFollowupAt: null,
+        color: COLORS[Math.floor(Math.random() * COLORS.length)],
+      });
+
+      await createActivity({
         leadId: lead.id,
+        clientId: null,
+        memberId: user.id,
         kind: "event",
         body: `Lead added by ${user.name}.`,
+        status: "Recorded",
+        externalId: null,
       });
-      const [prefs] = await db.select().from(settings).limit(1);
-      if (lead.consent && prefs.qualify && lead.phone)
+
+      const prefs = await getSettings();
+      if (lead.consent && prefs.qualify && lead.phone) {
         await sendWhatsApp(
           lead,
           `Hi ${lead.name.split(" ")[0]}, thank you for your enquiry! Tell us your preferred location, budget, and number of bedrooms to find your next home.`,
@@ -198,6 +286,8 @@ export async function POST(req: NextRequest) {
           `welcome:${lead.id}`,
           process.env.WHATSAPP_WELCOME_TEMPLATE,
         );
+      }
+
       const master = await linkClientForLead({
         name: lead.name,
         email: lead.email,
@@ -211,21 +301,28 @@ export async function POST(req: NextRequest) {
         area: lead.area,
         color: lead.color,
       });
-      if (master)
-        await db
-          .update(leads)
-          .set({ clientId: master.id })
-          .where(eq(leads.id, lead.id));
+      if (master) {
+        await updateLead(lead.id, { clientId: master.id });
+      }
       await log(
         "Lead added",
         `${lead.name} added from ${lead.source}; master client #${master?.id ?? "new"} linked.`,
       );
-      await openDealTask(db, lead, user.id);
+      await openDealTask(
+        {
+          id: lead.id,
+          name: lead.name,
+          clientId: master?.id ?? null,
+          memberId: lead.memberId,
+          stage: lead.stage,
+        },
+        user.id,
+      );
       id = lead.id;
       message = "Lead added to your inbox and linked to master clients";
     } else if (action === "lead.read") {
       const l = await findLead(p.id);
-      await db.update(leads).set({ unread: false }).where(eq(leads.id, l.id));
+      await updateLead(l.id, { unread: false });
     } else if (action === "lead.stage") {
       const l = await findLead(p.id);
       demand(STAGES.includes(p.stage), "Choose an available pipeline stage.");
@@ -236,54 +333,62 @@ export async function POST(req: NextRequest) {
         "Add a short note explaining why this lead is moving stage.",
       );
       const changed = l.stage !== p.stage;
-      await db.update(leads).set({ stage: p.stage }).where(eq(leads.id, l.id));
-      if (changed)
-        await db.insert(stageChanges).values({
+      await updateLead(l.id, { stage: p.stage });
+      if (changed) {
+        await createStageChange({
           leadId: l.id,
           fromStage: l.stage,
           toStage: p.stage,
           reason,
           actorId: user.id,
         });
-      await db.insert(activities).values({
+      }
+      await createActivity({
         leadId: l.id,
+        clientId: l.clientId,
+        memberId: user.id,
         kind: "event",
         body: changed
           ? `${user.name} moved this lead from ${l.stage} to ${p.stage}. Reason: ${reason}`
           : `Stage note updated: ${reason}`,
+        status: "Recorded",
+        externalId: null,
       });
       message = `Lead moved to ${p.stage}`;
     } else if (action === "lead.requirements") {
       const l = await findLead(p.id);
-      await db
-        .update(leads)
-        .set({
-          budget: num(p.budget),
-          location: text(p.location, 100),
-          beds: num(p.beds, 30),
-          area: num(p.area, 1000000),
-          consent: p.consent === true,
-        })
-        .where(eq(leads.id, l.id));
-      await db.insert(activities).values({
+      await updateLead(l.id, {
+        budget: num(p.budget),
+        location: text(p.location, 100),
+        beds: num(p.beds, 30),
+        area: num(p.area, 1000000),
+        consent: p.consent === true,
+      });
+      await createActivity({
         leadId: l.id,
+        clientId: l.clientId,
+        memberId: user.id,
         kind: "event",
         body: "Property requirements updated. Inventory matches recalculated.",
+        status: "Recorded",
+        externalId: null,
       });
       message = "Requirements and matches updated";
     } else if (action === "lead.note") {
       const l = await findLead(p.id);
       demand(text(p.body), "Write a note before saving.");
-      await db.insert(activities).values({
+      await createActivity({
         leadId: l.id,
+        clientId: l.clientId,
+        memberId: user.id,
         kind: p.kind === "call" ? "call" : "note",
         body: text(p.body),
+        status: "Recorded",
+        externalId: null,
       });
-      if (p.kind === "call")
-        await db
-          .update(leads)
-          .set({ lastContactAt: new Date().toISOString() })
-          .where(eq(leads.id, l.id));
+      if (p.kind === "call") {
+        await updateLead(l.id, { lastContactAt: new Date().toISOString() });
+      }
       message =
         p.kind === "call"
           ? "Call note saved"
@@ -294,10 +399,7 @@ export async function POST(req: NextRequest) {
       demand(l.phone, "Add a phone number to use WhatsApp.");
       let body = text(p.body);
       if (action === "lead.share") {
-        const [prop] = await db
-          .select()
-          .from(properties)
-          .where(eq(properties.id, num(p.propertyId)));
+        const prop = await findPropertyById(num(p.propertyId));
         demand(prop?.available, "This property is not available.");
         body = `Hi ${l.name.split(" ")[0]}, take a look at ${prop.name}:\n${prop.beds} BHK · ${prop.area.toLocaleString()} sq ft · ${prop.location}, ${prop.city}\nPrice: ${money(prop.price)}\n\nWould you like to arrange a site visit?`;
       }
@@ -324,88 +426,97 @@ export async function POST(req: NextRequest) {
         status === "Draft"
           ? "Follow-up draft saved"
           : `Follow-up: ${status.toLowerCase()}`;
+    } else if (action === "lead.delete") {
+      const l = await findLead(p.id);
+      await deleteLead(l.id);
+      await Promise.all([
+        deleteActivitiesByLeadId(l.id),
+        deleteVisitsByLeadId(l.id),
+        deleteStageChangesByLeadId(l.id),
+        deleteDealTasksByLeadId(l.id),
+      ]);
+      await log(
+        "Lead deleted",
+        `${l.name} (#${l.id}) and associated activities/visits removed.`,
+      );
+      id = l.id;
+      message = "Lead deleted";
     } else if (action === "visit.book") {
       allow("bookVisits", "Book site visits");
       const l = await findLead(p.leadId);
-      const [prop] = await db
-        .select()
-        .from(properties)
-        .where(eq(properties.id, num(p.propertyId)));
+      const prop = await findPropertyById(num(p.propertyId));
       demand(prop?.available, "Choose an available property.");
       const date = new Date(p.scheduledAt);
       demand(
         Number.isFinite(+date) && +date > Date.now() - 60000,
         "Choose a visit time in the future.",
       );
-      await db.transaction(async (tx) => {
-        await tx.execute(sql`select pg_advisory_xact_lock(851934)`);
-        const day = date.toISOString();
-        const conflict = await tx
-          .select({ id: visits.id })
-          .from(visits)
-          .where(
-            and(
-              eq(visits.status, "Scheduled"),
-              eq(visits.propertyId, prop.id),
-              gte(
-                visits.scheduledAt,
-                new Date(+date - 29 * 60000).toISOString(),
-              ),
-              lt(
-                visits.scheduledAt,
-                new Date(+date + 30 * 60000).toISOString(),
-              ),
-            ),
-          )
-          .limit(1);
+      const visit = await withSheetLock("visit:book", async () => {
+        const allVisits = await listVisits();
+        const winStart = +date - 29 * 60000;
+        const winEnd = +date + 30 * 60000;
+        const conflict = allVisits.some((v) => {
+          if (v.status !== "Scheduled" || v.propertyId !== prop.id) return false;
+          const t = Date.parse(v.scheduledAt);
+          return Number.isFinite(t) && t >= winStart && t < winEnd;
+        });
         demand(
-          !conflict.length,
+          !conflict,
           "This property already has a visit in that time slot. Please choose another time.",
         );
-        const [visit] = await tx
-          .insert(visits)
-          .values({
-            leadId: l.id,
-            propertyId: prop.id,
-            scheduledAt: day,
-            note: text(p.note, 1500),
-          })
-          .returning();
-        id = visit.id;
-        if (l.stage !== "Deal closed")
-          await tx
-            .update(leads)
-            .set({ stage: "Site visit" })
-            .where(eq(leads.id, l.id));
-        await tx.insert(activities).values({
+        return createVisit({
           leadId: l.id,
-          kind: "event",
-          body: `Site visit booked at ${prop.name} for ${date.toLocaleString("en-US", { timeZone: "UTC" })} UTC.`,
+          clientId: l.clientId,
+          memberId: l.memberId,
+          propertyId: prop.id,
+          scheduledAt: date.toISOString(),
+          status: "Scheduled",
+          note: text(p.note, 1500),
         });
+      });
+      id = visit.id;
+      if (l.stage !== "Deal closed") {
+        await updateLead(l.id, { stage: "Site visit" });
+      }
+      await createActivity({
+        leadId: l.id,
+        clientId: l.clientId,
+        memberId: user.id,
+        kind: "event",
+        body: `Site visit booked at ${prop.name} for ${date.toLocaleString("en-US", { timeZone: "UTC" })} UTC.`,
+        status: "Recorded",
+        externalId: null,
       });
       message = "Site visit booked successfully";
     } else if (action === "visit.status") {
       allow("bookVisits", "Book site visits");
-      const [v] = await db
-        .select()
-        .from(visits)
-        .where(eq(visits.id, num(p.id)));
+      const v = await findVisitById(num(p.id));
       demand(v, "Site visit not found.");
       await findLead(v.leadId);
       demand(
         ["Completed", "Cancelled"].includes(p.status),
         "Invalid visit status.",
       );
-      await db
-        .update(visits)
-        .set({ status: p.status })
-        .where(eq(visits.id, v.id));
-      await db.insert(activities).values({
+      await updateVisit(v.id, { status: p.status });
+      await createActivity({
         leadId: v.leadId,
+        clientId: null,
+        memberId: user.id,
         kind: "event",
         body: `Site visit ${p.status.toLowerCase()} by ${user.name}.`,
+        status: "Recorded",
+        externalId: null,
       });
       message = `Visit ${p.status.toLowerCase()}`;
+    } else if (action === "visit.delete") {
+      allow("bookVisits", "Book site visits");
+      const v = await findVisitById(num(p.id));
+      demand(v, "Site visit not found.");
+      await findLead(v.leadId);
+      await deleteVisit(v.id);
+      await log("Site visit deleted", `Visit #${v.id} removed.`);
+      id = v.id;
+      message = "Site visit deleted";
     } else if (action === "property.add") {
       allow("manageInventory", "Manage inventory");
       demand(
@@ -415,7 +526,9 @@ export async function POST(req: NextRequest) {
       const category = PROPERTY_CATEGORIES.includes(p.category as never)
         ? (p.category as string)
         : "Residential";
-      const type = (CATEGORY_TYPES[category] as readonly string[]).includes(p.type)
+      const type = (CATEGORY_TYPES[category] as readonly string[]).includes(
+        p.type,
+      )
         ? text(p.type, 60)
         : CATEGORY_TYPES[category][0];
       demand(
@@ -424,45 +537,46 @@ export async function POST(req: NextRequest) {
       );
       const developerId = p.developerId ? num(p.developerId) : null;
       if (developerId) {
-        const [dev] = await db
-          .select({ id: developers.id })
-          .from(developers)
-          .where(eq(developers.id, developerId));
+        const dev = await findDeveloperById(developerId);
         demand(dev, "Choose a valid developer partner.");
       }
-      const [created] = await db
-        .insert(properties)
-        .values({
-          name: text(p.name, 120),
-          location: text(p.location, 100),
-          city: text(p.city, 100) || "Bengaluru",
-          category,
-          type,
-          price: num(p.price),
-          beds: num(p.beds, 30),
-          baths: num(p.baths, 30),
-          area: num(p.area, 1000000),
-          carpetArea: num(p.carpetArea, 1000000),
-          possession: text(p.possession, 60),
-          developerId,
-          projectName: text(p.projectName, 160),
-          phase: text(p.phase, 60),
-          reraNumber: text(p.reraNumber, 60).toUpperCase(),
-          image: `/images/${["palm-grove", "skyline", "cedar", "parkside", "olive", "brookfield"].includes(p.image) ? p.image : "cedar"}.jpg`,
-          description: text(p.description, 1500),
-        })
-        .returning();
+      const created = await createProperty({
+        name: text(p.name, 120),
+        location: text(p.location, 100),
+        city: text(p.city, 100) || "Bengaluru",
+        category,
+        type,
+        price: num(p.price),
+        beds: num(p.beds, 30),
+        baths: num(p.baths, 30),
+        area: num(p.area, 1000000),
+        carpetArea: num(p.carpetArea, 1000000),
+        possession: text(p.possession, 60),
+        developerId,
+        projectName: text(p.projectName, 160),
+        phase: text(p.phase, 60),
+        reraNumber: text(p.reraNumber, 60).toUpperCase(),
+        image: resolvePropertyImage(p.image, "/images/cedar.jpg"),
+        available: p.available === undefined ? true : p.available === true,
+        description: text(p.description, 1500),
+      });
       id = created.id;
       message = `${created.name} added to inventory`;
     } else if (action === "property.edit") {
       allow("manageInventory", "Manage inventory");
-      const [prop] = await db.select().from(properties).where(eq(properties.id, num(p.id)));
+      const prop = await findPropertyById(num(p.id));
       demand(prop, "Property not found.");
-      const category = PROPERTY_CATEGORIES.includes(p.category as never) ? (p.category as string) : prop.category;
-      const type = (CATEGORY_TYPES[category] as readonly string[]).includes(p.type) ? text(p.type, 60) : CATEGORY_TYPES[category][0];
+      const category = PROPERTY_CATEGORIES.includes(p.category as never)
+        ? (p.category as string)
+        : prop.category;
+      const type = (CATEGORY_TYPES[category] as readonly string[]).includes(
+        p.type,
+      )
+        ? text(p.type, 60)
+        : CATEGORY_TYPES[category][0];
       const developerId = p.developerId ? num(p.developerId) : null;
       if (developerId) {
-        const [dev] = await db.select({ id: developers.id }).from(developers).where(eq(developers.id, developerId));
+        const dev = await findDeveloperById(developerId);
         demand(dev, "Choose a valid developer partner.");
       }
       const update = {
@@ -475,78 +589,333 @@ export async function POST(req: NextRequest) {
         beds: p.beds !== undefined ? num(p.beds, 30) : prop.beds,
         baths: p.baths !== undefined ? num(p.baths, 30) : prop.baths,
         area: p.area !== undefined ? num(p.area, 1000000) : prop.area,
-        carpetArea: num(p.carpetArea, 1000000),
-        possession: text(p.possession, 60),
+        carpetArea:
+          p.carpetArea !== undefined
+            ? num(p.carpetArea, 1000000)
+            : prop.carpetArea,
+        possession:
+          p.possession !== undefined
+            ? text(p.possession, 60)
+            : prop.possession,
         developerId,
-        projectName: text(p.projectName, 160),
-        phase: text(p.phase, 60),
-        reraNumber: text(p.reraNumber, 60).toUpperCase(),
-        description: text(p.description, 1500),
-        available: p.available === undefined ? prop.available : p.available === true,
+        projectName:
+          p.projectName !== undefined
+            ? text(p.projectName, 160)
+            : prop.projectName,
+        phase: p.phase !== undefined ? text(p.phase, 60) : prop.phase,
+        reraNumber:
+          p.reraNumber !== undefined
+            ? text(p.reraNumber, 60).toUpperCase()
+            : prop.reraNumber,
+        image:
+          p.image !== undefined
+            ? resolvePropertyImage(p.image, prop.image)
+            : prop.image,
+        description:
+          p.description !== undefined
+            ? text(p.description, 1500)
+            : prop.description,
+        available:
+          p.available === undefined ? prop.available : p.available === true,
       };
-      await db.update(properties).set(update).where(eq(properties.id, prop.id));
+      await updateProperty(prop.id, update);
       id = prop.id;
       message = `${update.name} updated`;
+    } else if (action === "property.delete") {
+      allow("manageInventory", "Manage inventory");
+      const prop = await findPropertyById(num(p.id));
+      demand(prop, "Property not found.");
+      await deleteProperty(prop.id);
+      await deletePropertyPhotosByPropertyId(prop.id);
+      await log(
+        "Property deleted",
+        `${prop.name} (#${prop.id}) removed from inventory.`,
+      );
+      id = prop.id;
+      message = `${prop.name} deleted`;
     } else if (action === "member.add" || action === "member.edit") {
-      allow("manageTeam", "Manage team");
       const editing = action === "member.edit";
-      const [target] = editing ? await db.select().from(members).where(eq(members.id, num(p.id))) : [];
+      const allMembers = await listMembersRaw();
+      const target = editing
+        ? allMembers.find((m) => m.id === num(p.id))
+        : undefined;
       if (editing) demand(target, "User not found.");
-      const name = text(p.name, 120), email = text(p.email, 250).toLowerCase();
+
+      const name = text(p.name, 120);
       demand(name.length > 1, "Enter the user’s full name.");
-      if (!editing) demand(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), "Enter a valid email address.");
+
+      const username =
+        p.username !== undefined
+          ? text(p.username, 50)
+          : target?.username || "";
+      demand(
+        /^[a-zA-Z0-9._-]{3,50}$/.test(username),
+        "Username must be 3–50 characters using letters, numbers, dots, underscores, or hyphens.",
+      );
+
+      const email =
+        p.email !== undefined
+          ? text(p.email, 250).toLowerCase()
+          : editing && target
+            ? target.email
+            : "";
+      demand(
+        !email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email),
+        "Enter a valid email address.",
+      );
+
       const role = text(p.role, 40) || target?.role || "Staff";
-      demand(["Admin", "Staff", "Channel Partner"].includes(role), "Choose a valid role.");
-      if (role === "Admin" && (!target || target.role !== "Admin")) allow("manageAccess", "Grant administrator access");
+      demand(
+        ["Admin", "Staff", "Channel Partner"].includes(role),
+        "Choose a valid role.",
+      );
+
       const phone = text(p.phone, 30).replace(/[^+\d ]/g, "");
-      demand(!phone || /^\+?[\d ]{8,18}$/.test(phone), "Enter a valid phone number.");
+      demand(
+        !phone || /^\+?[\d ]{8,18}$/.test(phone),
+        "Enter a valid phone number.",
+      );
+
       const password = String(p.password ?? "");
-      if (password) { const problem = passwordProblem(password); demand(!problem, `Password: ${problem}`); }
-      const active = p.active === undefined ? (target?.active ?? true) : p.active === true;
-      const values: Partial<typeof members.$inferInsert> = { name, role, phone, title: text(p.title, 80) || target?.title || "Property advisor", serviceAreas: text(p.serviceAreas, 400), monthlyTarget: num(p.monthlyTarget, 1000000000), active };
-      if (password) values.passwordHash = await hashPassword(password);
-      if (editing && target) {
-        if (envManagedEmail(target.email)) {
-          demand(role === target.role, "This user’s role is managed by deployment configuration (CRM_AUTH_ACCOUNTS).");
-          demand(email === target.email, "This login ID is managed by CRM_AUTH_ACCOUNTS and cannot be changed here.");
-        } else if (email && email !== target.email) {
-          demand(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), "Enter a valid login email address.");
-          const clash = await db.select({ id: members.id }).from(members).where(eq(members.email, email));
-          demand(!clash.length, "Another user already signs in with that email.");
-          values.email = email;
-        }
-        if (target.id === user.id) { demand(active, "You cannot deactivate your own account."); demand(role === target.role, "You cannot change your own role."); }
-        if (target.role === "Admin" && (role !== "Admin" || !active)) {
-          const admins = await db.select({ id: members.id }).from(members).where(and(eq(members.role, "Admin"), eq(members.active, true)));
-          demand(admins.length > 1, "Keep at least one active administrator.");
-        }
-        await db.update(members).set(values).where(eq(members.id, target.id));
-        await db.insert(audit).values({ actorId: user.id, actorName: user.name, action: "User updated", detail: `${name} · ${role}${active ? "" : " · deactivated"}${password ? " · password reset" : ""}${values.email ? ` · login ID changed to ${values.email}` : ""}.` });
-        id = target.id; message = `${name} updated`;
-      } else {
-        const existing = await db.select({ id: members.id }).from(members).where(eq(members.email, email));
-        demand(!existing.length, "A user already exists with this email.");
-        const [created] = await db.insert(members).values({ ...values, name, email, role, color: COLORS[Math.floor(Math.random() * COLORS.length)] }).returning();
-        await db.insert(audit).values({ actorId: user.id, actorName: user.name, action: "User added", detail: `${name} (${email}) added as ${role}${password ? " with sign-in password" : ""}.` });
-        id = created.id; message = `${name} added as ${role}${password ? "" : " — set a password to enable private sign-in"}`;
+      if (password) {
+        const problem = passwordProblem(password);
+        demand(!problem, `Password: ${problem}`);
       }
+
+      const active =
+        p.active === undefined ? (target?.active ?? true) : p.active === true;
+
+      const values: Partial<MemberRow> = {
+        name,
+        username,
+        email,
+        role,
+        phone,
+        title: text(p.title, 80) || target?.title || "Property advisor",
+        serviceAreas: text(p.serviceAreas, 400),
+        monthlyTarget: num(p.monthlyTarget, 1000000000),
+        active,
+      };
+      if (password) values.passwordHash = await hashPassword(password);
+
+      const normUsername = username.toLowerCase();
+      const others = editing && target
+        ? allMembers.filter((m) => m.id !== target.id)
+        : allMembers;
+
+      demand(
+        !others.some(
+          (m) =>
+            (m.username && m.username.toLowerCase() === normUsername) ||
+            (m.email && m.email.toLowerCase() === normUsername),
+        ),
+        "Another user already signs in with that username.",
+      );
+      if (email) {
+        demand(
+          !others.some(
+            (m) =>
+              (m.email && m.email.toLowerCase() === email) ||
+              (m.username && m.username.toLowerCase() === email),
+          ),
+          "Another user already signs in with that email.",
+        );
+      }
+
+      if (editing && target) {
+        if (
+          target.username.toLowerCase() === "shahid" &&
+          normUsername !== "shahid"
+        ) {
+          demand(
+            false,
+            "The primary Shahid administrator username cannot be changed.",
+          );
+        }
+        if (
+          (target.email && envManagedEmail(target.email)) ||
+          (target.username && envManagedEmail(target.username))
+        ) {
+          demand(
+            role === target.role,
+            "This user’s role is managed by deployment configuration (CRM_AUTH_ACCOUNTS).",
+          );
+          demand(
+            email === target.email &&
+              (!target.username ||
+                normUsername === target.username.toLowerCase()),
+            "This login ID is managed by CRM_AUTH_ACCOUNTS and cannot be changed here.",
+          );
+        }
+        if (target.id === user.id) {
+          demand(active, "You cannot deactivate your own account.");
+          demand(role === target.role, "You cannot change your own role.");
+        }
+        if (target.role === "Admin" && (role !== "Admin" || !active)) {
+          const activeAdmins = allMembers.filter(
+            (m) => m.role === "Admin" && m.active,
+          );
+          demand(
+            activeAdmins.length > 1,
+            "Keep at least one active administrator.",
+          );
+        }
+        await updateMember(target.id, values);
+        await log(
+          "User updated",
+          `${name} (${username}) · ${role}${active ? "" : " · deactivated"}${password ? " · password reset" : ""}.`,
+        );
+        id = target.id;
+        message = `${name} updated`;
+      } else {
+        const created = await createMember({
+          name,
+          username,
+          email,
+          role,
+          color: COLORS[Math.floor(Math.random() * COLORS.length)],
+          title: values.title || "Property advisor",
+          phone: phone || "",
+          serviceAreas: values.serviceAreas || "",
+          active,
+          monthlyTarget: values.monthlyTarget || 0,
+          personalWhatsapp: "",
+          worksheetOptIn: false,
+          passwordHash: values.passwordHash || "",
+        });
+        await log(
+          "User added",
+          `${name} (${username}${email ? `, ${email}` : ""}) added as ${role}${password ? " with sign-in password" : ""}.`,
+        );
+        id = created.id;
+        message = `${name} added as ${role}${password ? "" : " — set a password to enable private sign-in"}`;
+      }
+    } else if (action === "member.update") {
+      const allMembers = await listMembersRaw();
+      const member = allMembers.find((m) => m.id === num(p.id));
+      demand(member, "Team member not found.");
+      const update: Partial<MemberRow> = {};
+      if (p.role !== undefined) {
+        demand(ROLES.includes(p.role as never), "Choose a valid role.");
+        if (member.id === user.id && p.role !== member.role) {
+          demand(false, "You cannot change your own role.");
+        }
+        if (member.role === "Admin" && p.role !== "Admin") {
+          const activeAdmins = allMembers.filter(
+            (m) => m.role === "Admin" && m.active,
+          );
+          demand(
+            activeAdmins.length > 1,
+            "Keep at least one active administrator in the workspace.",
+          );
+        }
+        update.role = p.role as string;
+      }
+      if (p.active !== undefined) {
+        if (!p.active) {
+          demand(
+            member.id !== user.id,
+            "You cannot deactivate your own account.",
+          );
+          if (member.role === "Admin") {
+            const activeAdmins = allMembers.filter(
+              (m) => m.role === "Admin" && m.active,
+            );
+            demand(
+              activeAdmins.length > 1,
+              "Keep at least one active administrator in the workspace.",
+            );
+          }
+        }
+        update.active = p.active === true;
+      }
+      if (p.serviceAreas !== undefined) {
+        update.serviceAreas = text(p.serviceAreas, 400);
+      }
+      if (p.phone !== undefined) update.phone = text(p.phone, 30);
+      demand(Object.keys(update).length, "No team changes supplied.");
+      await updateMember(member.id, update);
+      await log(
+        "Team access updated",
+        `${member.name}: ${Object.entries(update)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(", ")}.`,
+      );
+      message = `${member.name} updated`;
+    } else if (action === "member.delete") {
+      const allMembers = await listMembersRaw();
+      const target = allMembers.find((m) => m.id === num(p.id));
+      demand(target, "User not found.");
+      demand(target.id !== user.id, "You cannot delete your own account.");
+      demand(
+        target.username.toLowerCase() !== "shahid",
+        "The primary Shahid administrator account cannot be deleted.",
+      );
+      if (target.role === "Admin" && target.active) {
+        const activeAdmins = allMembers.filter(
+          (m) => m.role === "Admin" && m.active,
+        );
+        demand(
+          activeAdmins.length > 1,
+          "Keep at least one active administrator.",
+        );
+      }
+
+      await deleteMember(target.id);
+
+      const [allClients, allLeads, allTasks, allDealTasks] = await Promise.all([
+        listClients(),
+        listLeads(),
+        listTasks(),
+        listDealTasks(),
+      ]);
+
+      for (const c of allClients) {
+        if (c.ownerId === target.id) {
+          await updateClient(c.id, { ownerId: null });
+        }
+      }
+      for (const l of allLeads) {
+        if (l.memberId === target.id) {
+          await updateLead(l.id, { memberId: user.id });
+        }
+      }
+      for (const t of allTasks) {
+        if (t.assigneeId === target.id) {
+          await updateTask(t.id, { assigneeId: null });
+        }
+      }
+      for (const d of allDealTasks) {
+        if (d.assigneeId === target.id) {
+          await updateDealTask(d.id, { assigneeId: user.id });
+        }
+      }
+
+      await log(
+        "User deleted",
+        `${target.name} (${target.username || target.email}) removed.`,
+      );
+      id = target.id;
+      message = `${target.name} deleted`;
     } else if (action === "settings.save") {
       allow("manageSettings", "Manage settings");
-      const update: Partial<typeof settings.$inferInsert> = {};
+      const update: Partial<Awaited<ReturnType<typeof getSettings>>> = {};
       if (p.name !== undefined) {
         demand(text(p.name), "Enter a workspace name.");
         update.name = text(p.name, 60);
       }
-      for (const key of ["qualify", "matching", "followup"] as const)
+      for (const key of ["qualify", "matching", "followup"] as const) {
         if (typeof p[key] === "boolean") update[key] = p[key];
-      if (p.followupDays !== undefined)
+      }
+      if (p.followupDays !== undefined) {
         update.followupDays = Math.max(1, Math.min(30, num(p.followupDays)));
+      }
       if (p.followupText !== undefined) {
         demand(text(p.followupText), "Enter a follow-up message.");
         update.followupText = text(p.followupText, 1000);
       }
       demand(Object.keys(update).length, "No settings to update.");
-      await db.update(settings).set(update).where(eq(settings.id, 1));
+      await saveSettings(update);
       message = "Workspace settings saved";
     } else if (action === "integration.test") {
       allow("manageBusiness", "Manage business integrations");
@@ -585,60 +954,63 @@ export async function POST(req: NextRequest) {
         !email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email),
         "Enter a valid email address.",
       );
-      const duplicateWhere = [
-        phone ? eq(clients.phone, phone) : undefined,
-        email ? eq(clients.email, email) : undefined,
-      ].filter(Boolean);
-      const duplicate = await db
-        .select({ id: clients.id })
-        .from(clients)
-        .where(or(...duplicateWhere))
-        .limit(1);
+
+      const allClients = await listClients();
+      const duplicate = allClients.find(
+        (c) =>
+          (phone && c.phone === phone) ||
+          (email && c.email.toLowerCase() === email),
+      );
       demand(
-        !duplicate.length,
+        !duplicate,
         "A master client already exists with that phone or email. Open their record instead.",
       );
+
       let ownerId: number | null = user.id;
       if (p.ownerId !== undefined && p.ownerId !== null && p.ownerId !== "") {
         allow("assignClients", "Assign clients");
         ownerId = num(p.ownerId) || null;
       }
-      const [client] = await db
-        .insert(clients)
-        .values({
-          name,
-          phone,
-          email,
-          company: text(p.company, 120),
-          clientType: CLIENT_TYPES.includes(p.clientType as never)
-            ? (p.clientType as string)
-            : "Buyer",
-          homeLoan: p.homeLoan === true,
-          status: "Active",
-          source: text(p.source, 40) || "Manual",
-          ownerId,
-          createdById: user.id,
-          budget: num(p.budget),
-          location: text(p.location, 100),
-          beds: num(p.beds, 30),
-          area: num(p.area, 1000000),
-          tags: text(p.tags, 400),
-          notes: text(p.notes, 4000),
-          consent: p.consent === true,
-          score: Math.max(0, Math.min(100, num(p.score, 100))),
-          color: COLORS[Math.floor(Math.random() * COLORS.length)],
-        })
-        .returning();
-      const linkWhere = [
-        phone ? eq(leads.phone, phone) : undefined,
-        email ? eq(leads.email, email) : undefined,
-      ].filter(Boolean);
-      if (linkWhere.length) {
-        await db
-          .update(leads)
-          .set({ clientId: client.id })
-          .where(or(...linkWhere));
+
+      const client = await createClient({
+        name,
+        phone,
+        email,
+        company: text(p.company, 120),
+        clientType: CLIENT_TYPES.includes(p.clientType as never)
+          ? (p.clientType as string)
+          : "Buyer",
+        vertical: text(p.vertical, 60) || "Real estate",
+        homeLoan: p.homeLoan === true,
+        status: "Active",
+        source: text(p.source, 40) || "Manual",
+        ownerId,
+        createdById: user.id,
+        budget: num(p.budget),
+        location: text(p.location, 100),
+        beds: num(p.beds, 30),
+        area: num(p.area, 1000000),
+        tags: text(p.tags, 400),
+        notes: text(p.notes, 4000),
+        consent: p.consent === true,
+        score: Math.max(0, Math.min(100, num(p.score, 100))),
+        color: COLORS[Math.floor(Math.random() * COLORS.length)],
+        demo: false,
+        lastContactAt: null,
+      });
+
+      if (phone || email) {
+        const allLeads = await listLeads();
+        for (const l of allLeads) {
+          if (
+            (phone && l.phone === phone) ||
+            (email && l.email.toLowerCase() === email)
+          ) {
+            await updateLead(l.id, { clientId: client.id });
+          }
+        }
       }
+
       if (loanInput) await saveLoanProfile(client.id, loanInput, user);
       await log(
         "Master client created",
@@ -666,44 +1038,68 @@ export async function POST(req: NextRequest) {
         !email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email),
         "Enter a valid email address.",
       );
-      await db
-        .update(clients)
-        .set({
-          ...(changingLoan ? { homeLoan: p.homeLoan === true } : {}),
-          name: text(p.name, 120),
-          email,
-          phone: phone || client.phone,
-          company: text(p.company, 120),
-          clientType: CLIENT_TYPES.includes(p.clientType as never)
-            ? (p.clientType as string)
-            : client.clientType,
-          status: CLIENT_STATUS.includes(p.status as never)
-            ? (p.status as string)
-            : client.status,
-          budget: num(p.budget),
-          location: text(p.location, 100),
-          beds: num(p.beds, 30),
-          area: num(p.area, 1000000),
-          tags: text(p.tags, 400),
-          notes: text(p.notes, 4000),
-          consent: p.consent === true,
-          score: Math.max(0, Math.min(100, num(p.score, 100))),
-          ownerId: ownerChanged ? num(p.ownerId) || null : client.ownerId,
-          updatedAt: new Date().toISOString(),
-        })
-        .where(eq(clients.id, client.id));
+
+      await updateClient(client.id, {
+        ...(changingLoan ? { homeLoan: p.homeLoan === true } : {}),
+        name: text(p.name, 120),
+        email,
+        phone: phone || client.phone,
+        company: text(p.company, 120),
+        clientType: CLIENT_TYPES.includes(p.clientType as never)
+          ? (p.clientType as string)
+          : client.clientType,
+        status: CLIENT_STATUS.includes(p.status as never)
+          ? (p.status as string)
+          : client.status,
+        budget: num(p.budget),
+        location: text(p.location, 100),
+        beds: num(p.beds, 30),
+        area: num(p.area, 1000000),
+        tags: text(p.tags, 400),
+        notes: text(p.notes, 4000),
+        consent: p.consent === true,
+        score: Math.max(0, Math.min(100, num(p.score, 100))),
+        ownerId: ownerChanged ? num(p.ownerId) || null : client.ownerId,
+        updatedAt: new Date().toISOString(),
+      });
+
       if (ownerChanged) {
-        await db
-          .update(leads)
-          .set({ memberId: num(p.ownerId) || user.id })
-          .where(eq(leads.clientId, client.id));
+        const allLeads = await listLeads();
+        const nextMemberId = num(p.ownerId) || user.id;
+        for (const l of allLeads) {
+          if (l.clientId === client.id) {
+            await updateLead(l.id, { memberId: nextMemberId });
+          }
+        }
       }
+
       if (loanInput) await saveLoanProfile(client.id, loanInput, user);
       await log(
         "Master client updated",
         `${client.name}’s record and requirements were updated.`,
       );
       message = "Master client updated";
+    } else if (action === "client.delete") {
+      const client = await findClient(p.id);
+      await deleteClient(client.id);
+      await Promise.all([
+        deleteLoanProfilesByClientId(client.id),
+        deleteLoanApplicationsByClientId(client.id),
+        deleteVaultDocumentsByClientId(client.id),
+        deleteFinanceEventsByClientId(client.id),
+      ]);
+      const allLeads = await listLeads();
+      for (const l of allLeads) {
+        if (l.clientId === client.id) {
+          await updateLead(l.id, { clientId: null });
+        }
+      }
+      await log(
+        "Master client deleted",
+        `${client.name} (#${client.id}) and linked financing/vault records removed.`,
+      );
+      id = client.id;
+      message = `${client.name} deleted`;
     } else if (action === "client.assign") {
       allow("assignClients", "Assign clients");
       const client = await findClient(p.id);
@@ -711,26 +1107,23 @@ export async function POST(req: NextRequest) {
         p.ownerId === null || p.ownerId === 0 || p.ownerId === ""
           ? null
           : num(p.ownerId);
+      let owner: MemberRow | null = null;
       if (ownerId) {
-        const [owner] = await db
-          .select()
-          .from(members)
-          .where(and(eq(members.id, ownerId), eq(members.active, true)))
-          .limit(1);
-        demand(owner, "Choose an active team member.");
+        owner = await findMemberById(ownerId);
+        demand(owner && owner.active, "Choose an active team member.");
       }
-      await db
-        .update(clients)
-        .set({ ownerId, updatedAt: new Date().toISOString() })
-        .where(eq(clients.id, client.id));
-      if (ownerId)
-        await db
-          .update(leads)
-          .set({ memberId: ownerId })
-          .where(and(eq(leads.clientId, client.id), eq(leads.stage, "New")));
-      const [owner] = ownerId
-        ? await db.select().from(members).where(eq(members.id, ownerId))
-        : [];
+      await updateClient(client.id, {
+        ownerId,
+        updatedAt: new Date().toISOString(),
+      });
+      if (ownerId) {
+        const allLeads = await listLeads();
+        for (const l of allLeads) {
+          if (l.clientId === client.id && l.stage === "New") {
+            await updateLead(l.id, { memberId: ownerId });
+          }
+        }
+      }
       await log(
         "Client reassigned",
         `${client.name} assigned to ${owner?.name ?? "the unassigned queue"}.`,
@@ -740,7 +1133,7 @@ export async function POST(req: NextRequest) {
         : `${client.name} moved to the unassigned queue`;
     } else if (action === "client.bulkAssign") {
       allow("assignClients", "Assign clients");
-      const ids = Array.isArray(p.ids)
+      const ids: number[] = Array.isArray(p.ids)
         ? p.ids
             .slice(0, 100)
             .map((v: unknown) => num(v))
@@ -751,26 +1144,38 @@ export async function POST(req: NextRequest) {
         p.ownerId === null || p.ownerId === 0 || p.ownerId === ""
           ? null
           : num(p.ownerId);
+      let owner: MemberRow | null = null;
       if (ownerId) {
-        const [owner] = await db
-          .select()
-          .from(members)
-          .where(and(eq(members.id, ownerId), eq(members.active, true)))
-          .limit(1);
-        demand(owner, "Choose an active team member.");
+        owner = await findMemberById(ownerId);
+        demand(owner && owner.active, "Choose an active team member.");
       }
-      await db
-        .update(clients)
-        .set({ ownerId, updatedAt: new Date().toISOString() })
-        .where(inArray(clients.id, ids));
-      if (ownerId)
-        await db
-          .update(leads)
-          .set({ memberId: ownerId })
-          .where(and(inArray(leads.clientId, ids), eq(leads.stage, "New")));
-      const [owner] = ownerId
-        ? await db.select().from(members).where(eq(members.id, ownerId))
-        : [];
+
+      const idSet = new Set(ids);
+      const allClients = await listClients();
+      const updatedClientIds = new Set<number>();
+      for (const c of allClients) {
+        if (!idSet.has(c.id)) continue;
+        if (!perms.viewAllClients && c.ownerId !== user.id) continue;
+        await updateClient(c.id, {
+          ownerId,
+          updatedAt: new Date().toISOString(),
+        });
+        updatedClientIds.add(c.id);
+      }
+
+      if (ownerId && updatedClientIds.size > 0) {
+        const allLeads = await listLeads();
+        for (const l of allLeads) {
+          if (
+            l.clientId !== null &&
+            updatedClientIds.has(l.clientId) &&
+            l.stage === "New"
+          ) {
+            await updateLead(l.id, { memberId: ownerId });
+          }
+        }
+      }
+
       await log(
         "Clients bulk assigned",
         `${ids.length} client records assigned to ${owner?.name ?? "the unassigned queue"}.`,
@@ -796,69 +1201,13 @@ export async function POST(req: NextRequest) {
         area: client.area,
       });
       demand(lead, "Could not create an enquiry for this client.");
-      await db
-        .update(leads)
-        .set({ clientId: client.id })
-        .where(eq(leads.id, lead.id));
+      await updateLead(lead.id, { clientId: client.id });
       await log(
         "Client enquiry created",
         `${client.name} moved into the lead pipeline.`,
       );
       id = lead.id;
       message = "A new enquiry was opened for this client";
-    } else if (action === "member.update") {
-      allow("manageTeam", "Manage team");
-      const [member] = await db
-        .select()
-        .from(members)
-        .where(eq(members.id, num(p.id)));
-      demand(member, "Team member not found.");
-      const update: Partial<typeof members.$inferInsert> = {};
-      if (p.role !== undefined) {
-        demand(ROLES.includes(p.role as never), "Choose a valid role.");
-        if (member.role === "Admin" && p.role !== "Admin") {
-          const admins = await db
-            .select()
-            .from(members)
-            .where(and(eq(members.role, "Admin"), eq(members.active, true)));
-          demand(
-            admins.length > 1,
-            "Keep at least one active administrator in the workspace.",
-          );
-        }
-        update.role = p.role as string;
-      }
-      if (p.active !== undefined) {
-        if (!p.active) {
-          demand(
-            member.id !== user.id,
-            "You cannot deactivate your own account.",
-          );
-          if (member.role === "Admin") {
-            const admins = await db
-              .select()
-              .from(members)
-              .where(and(eq(members.role, "Admin"), eq(members.active, true)));
-            demand(
-              admins.length > 1,
-              "Keep at least one active administrator in the workspace.",
-            );
-          }
-        }
-        update.active = p.active === true;
-      }
-      if (p.serviceAreas !== undefined)
-        update.serviceAreas = text(p.serviceAreas, 400);
-      if (p.phone !== undefined) update.phone = text(p.phone, 30);
-      demand(Object.keys(update).length, "No team changes supplied.");
-      await db.update(members).set(update).where(eq(members.id, member.id));
-      await log(
-        "Team access updated",
-        `${member.name}: ${Object.entries(update)
-          .map(([k, v]) => `${k}=${v}`)
-          .join(", ")}.`,
-      );
-      message = `${member.name} updated`;
     } else if (action === "permissions.save") {
       allow("manageAccess", "Manage access");
       const matrix =
@@ -878,13 +1227,7 @@ export async function POST(req: NextRequest) {
                   PERMISSION_KEYS.map((k) => [k, incoming[k] === true]),
                 ),
               } as Permission);
-        await db
-          .insert(permissions)
-          .values(values)
-          .onConflictDoUpdate({
-            target: permissions.role,
-            set: Object.fromEntries(PERMISSION_KEYS.map((k) => [k, values[k]])),
-          });
+        await savePermissionRole(values);
       }
       await log(
         "Access policy updated",
@@ -936,21 +1279,16 @@ export async function POST(req: NextRequest) {
         `${name} saved. WhatsApp qualification, matching and follow-up auto-configured.`,
       );
       message = `Business profile saved — WhatsApp auto-configured${applied.credentialsReady ? " and connected" : ". Add Meta credentials to send live messages"}`;
-    } else throw new Error("Unknown workspace action.");
-    const res = NextResponse.json({
+    } else {
+      throw new Error("Unknown workspace action.");
+    }
+
+    return NextResponse.json({
       ok: true,
       message,
       id,
-      data: await loadWorkspace(viewId),
+      data: await loadWorkspace(user.id),
     });
-    if (action === "view.switch")
-      res.cookies.set("estateflow-view", String(viewId), {
-        httpOnly: true,
-        sameSite: "lax",
-        maxAge: 60 * 60 * 24 * 30,
-        path: "/",
-      });
-    return res;
   } catch (error) {
     return NextResponse.json(
       {

@@ -15,6 +15,7 @@ const time = (name: string) =>
 export const members = pgTable("crm_members", {
   id: serial("id").primaryKey(),
   name: text("name").notNull(),
+  username: text("username").notNull().default(""),
   email: text("email").notNull(),
   role: text("role").notNull().default("Staff"),
   color: text("color").notNull().default("sage"),

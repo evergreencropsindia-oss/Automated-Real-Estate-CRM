@@ -18,24 +18,7 @@ if (rawPool && process.env.NODE_ENV !== "production") {
   globalForDb.__arenaNextJsPostgresqlPool = rawPool;
 }
 
-export const pool: Pool =
-  rawPool ??
-  (new Proxy(
-    {},
-    {
-      get() {
-        throw new Error("DATABASE_URL is required");
-      },
-    },
-  ) as Pool);
-
-export const db = rawPool
-  ? drizzle(rawPool)
-  : (new Proxy(
-      {},
-      {
-        get() {
-          throw new Error("DATABASE_URL is required");
-        },
-      },
-    ) as ReturnType<typeof drizzle>);
+export const pool = rawPool as unknown as Pool;
+export const db = (rawPool ? drizzle(rawPool) : undefined) as unknown as ReturnType<
+  typeof drizzle
+>;

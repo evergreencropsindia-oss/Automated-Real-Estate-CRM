@@ -16,6 +16,7 @@ import {
   Settings2,
   ShieldCheck,
   Store,
+  Trash2,
   UserRoundPlus,
   UsersRound,
   Workflow,
@@ -23,7 +24,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { useCRM } from "./context";
-import { Avatar, PanelHead, SourceIcon, downloadExcel } from "./ui";
+import { Avatar, Empty, PanelHead, SourceIcon, downloadExcel } from "./ui";
 import { Heading } from "./WorkPages";
 
 export function Automations() {
@@ -329,12 +330,27 @@ export function Integrations() {
   );
 }
 export function Team() {
-  const { data, go } = useCRM();
-  const manage = data.permissions.manageTeam;
+  const { data, go, act, busy } = useCRM();
+  const isAdmin = data.currentMember.role === "Admin";
+  const manage = isAdmin && data.permissions.manageTeam;
   const [editing, setEditing] = useState<number | "new" | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<(typeof data.members)[number] | null>(null);
   const [q, setQ] = useState("");
   const [role, setRole] = useState("All roles");
-  const rows = data.members.filter((m) => (role === "All roles" || m.role === role) && `${m.name} ${m.email} ${m.title}`.toLowerCase().includes(q.toLowerCase()));
+  if (!isAdmin) {
+    return (
+      <div className="page-enter">
+        <Heading title="Users & team" description="Manage workspace user accounts, usernames, passwords, and roles." />
+        <section className="panel">
+          <Empty icon={ShieldCheck} title="Administrator access required">
+            Only workspace administrators can view or manage user accounts.
+          </Empty>
+        </section>
+      </div>
+    );
+  }
+  const activeAdmins = data.members.filter((x) => x.role === "Admin" && x.active).length;
+  const rows = data.members.filter((m) => (role === "All roles" || m.role === role) && `${m.name} ${m.username} ${m.email} ${m.title}`.toLowerCase().includes(q.toLowerCase()));
   return (
     <div className="page-enter">
       <Heading title="Users & team" description="Add users, assign roles, manage sign-in and see the book each person owns.">
@@ -350,24 +366,42 @@ export function Team() {
       </div>
       <section className="panel">
         <div className="table-toolbar"><label className="search-box"><Search size={15} /><input aria-label="Search users" placeholder="Search users..." value={q} onChange={(e) => setQ(e.target.value)} /></label><label className="select-wrap"><select aria-label="Filter role" value={role} onChange={(e) => setRole(e.target.value)}>{["All roles", "Admin", "Staff", "Channel Partner"].map((r) => <option key={r}>{r}</option>)}</select></label></div>
-        <div className="table-scroll"><table className="data-table"><thead><tr><th>User</th><th>Role & title</th><th>Phone</th><th>Clients</th><th>Open leads</th><th>Monthly target</th><th>Sign-in</th><th>Status</th>{manage && <th />}</tr></thead><tbody>
-          {rows.map((m) => (
-            <tr key={m.id} className={m.active ? "" : "inactive-row"}>
-              <td><div className="person-cell"><Avatar name={m.name} color={m.color} photo={m.name === "Alex Morgan"} /><span><b>{m.name}{m.id === data.currentMember.id && <span className="soft-badge tiny">You</span>}</b><small>{m.email}</small></span></div></td>
-              <td><span className="role-label">{m.role}</span><small className="cell-sub">{m.title}</small></td>
-              <td className="muted">{m.phone || "—"}</td>
-              <td>{data.clients.filter((c) => c.ownerId === m.id).length}</td>
-              <td>{data.leads.filter((l) => l.memberId === m.id && l.stage !== "Deal closed").length}</td>
-              <td className="muted">{m.monthlyTarget ? `₹${(m.monthlyTarget / 100000).toLocaleString("en-IN")} L` : "Not set"}</td>
-              <td><span className={`finance-status ${m.passwordHash === "set" ? "positive" : "neutral-status"}`}><i />{m.passwordHash === "set" ? "Password set" : "No password"}</span></td>
-              <td><span className={`status-pill ${m.active ? "enabled" : ""}`}>{m.active ? "Active" : "Inactive"}</span></td>
-              {manage && <td><button className="btn secondary mini-btn" onClick={() => setEditing(m.id)}>Edit</button></td>}
-            </tr>
-          ))}
+        <div className="table-scroll"><table className="data-table"><thead><tr><th>User</th><th>Username</th><th>Role & title</th><th>Phone</th><th>Clients</th><th>Open leads</th><th>Monthly target</th><th>Sign-in</th><th>Status</th>{manage && <th />}</tr></thead><tbody>
+          {rows.map((m) => {
+            const cannotDelete = m.id === data.currentMember.id || (m.role === "Admin" && m.active && activeAdmins < 2);
+            return (
+              <tr key={m.id} className={m.active ? "" : "inactive-row"}>
+                <td><div className="person-cell"><Avatar name={m.name} color={m.color} photo={m.name === "Alex Morgan"} /><span><b>{m.name}{m.id === data.currentMember.id && <span className="soft-badge tiny">You</span>}</b><small>{m.email || m.username}</small></span></div></td>
+                <td className="muted"><code>{m.username || m.email}</code></td>
+                <td><span className="role-label">{m.role}</span><small className="cell-sub">{m.title}</small></td>
+                <td className="muted">{m.phone || "—"}</td>
+                <td>{data.clients.filter((c) => c.ownerId === m.id).length}</td>
+                <td>{data.leads.filter((l) => l.memberId === m.id && l.stage !== "Deal closed").length}</td>
+                <td className="muted">{m.monthlyTarget ? `₹${(m.monthlyTarget / 100000).toLocaleString("en-IN")} L` : "Not set"}</td>
+                <td><span className={`finance-status ${m.passwordHash === "set" ? "positive" : "neutral-status"}`}><i />{m.passwordHash === "set" ? "Password set" : "No password"}</span></td>
+                <td><span className={`status-pill ${m.active ? "enabled" : ""}`}>{m.active ? "Active" : "Inactive"}</span></td>
+                {manage && <td><div className="row-actions"><button className="btn secondary mini-btn" onClick={() => setEditing(m.id)}>Edit</button><button className="icon-btn outlined danger-text" aria-label={`Delete ${m.name}`} title={cannotDelete ? "Cannot delete your own account or the last active Admin" : `Delete ${m.name}`} disabled={cannotDelete || busy} onClick={() => setConfirmDelete(m)}><Trash2 size={14} /></button></div></td>}
+              </tr>
+            );
+          })}
         </tbody></table></div>
       </section>
-      <p className="users-note"><ShieldCheck size={13} />In a private deployment, users sign in with their email and the password set here (or a CRM_AUTH_ACCOUNTS record). Passwords are stored only as salted scrypt hashes and are never shown again.</p>
+      <p className="users-note"><ShieldCheck size={13} />In a private deployment, users sign in with their username (or email) and the password set here (or a CRM_AUTH_ACCOUNTS record). Passwords are stored only as salted scrypt hashes and are never shown again.</p>
       {editing !== null && <UserEditor id={editing === "new" ? undefined : editing} onClose={() => setEditing(null)} />}
+      {confirmDelete && (
+        <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setConfirmDelete(null)}>
+          <div className="modal confirm-modal" role="dialog" aria-modal="true" aria-label="Delete user">
+            <div className="modal-body">
+              <h3>Delete user {confirmDelete.name}?</h3>
+              <p>This permanently removes {confirmDelete.username || confirmDelete.email} from the workspace and unassigns their clients. This action is recorded in the audit log.</p>
+            </div>
+            <div className="modal-footer">
+              <button className="btn secondary" onClick={() => setConfirmDelete(null)}>Keep user</button>
+              <button className="btn danger" disabled={busy} onClick={async () => { const r = await act("member.delete", { id: confirmDelete.id }); if (r.ok) setConfirmDelete(null); }}><Trash2 size={14} />Delete user</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -384,14 +418,15 @@ function UserEditor({ id, onClose }: { id?: number; onClose: () => void }) {
           <div className="modal-body form-body"><fieldset disabled={busy}>
             <div className="form-grid">
               <label className="field">Full name<input name="name" required maxLength={120} defaultValue={m?.name} /></label>
-              <label className="field">Email (login ID){m && m.passwordHash === "set" && <small>Changing this changes how the user signs in.</small>}<input name="email" type="email" required maxLength={250} defaultValue={m?.email} disabled={false} /></label>
+              <label className="field">Username <em>*</em>{m && m.passwordHash === "set" && <small>Used to sign in.</small>}<input name="username" required minLength={3} maxLength={50} pattern="[a-zA-Z0-9._-]+" title="3–50 characters: letters, numbers, dots, underscores, or hyphens" defaultValue={m?.username || ""} placeholder="e.g. rahul.sharma" /></label>
+              <label className="field">Email <small>Optional</small><input name="email" type="email" maxLength={250} defaultValue={m?.email} placeholder="user@company.com" /></label>
               <label className="field">Role<select name="role" defaultValue={m?.role || "Staff"} disabled={self}>{["Staff", "Channel Partner", ...(data.permissions.manageAccess || m?.role === "Admin" ? ["Admin"] : [])].map((r) => <option key={r}>{r}</option>)}</select></label>
               <label className="field">Job title<input name="title" maxLength={80} defaultValue={m?.title || "Property advisor"} /></label>
               <label className="field">Phone<input name="phone" type="tel" maxLength={30} defaultValue={m?.phone} placeholder="+91 98765 43210" /></label>
               <label className="field">Monthly booking target (₹ lakh)<input name="monthlyTarget" type="number" min="0" step="0.01" defaultValue={m?.monthlyTarget ? m.monthlyTarget / 100000 : ""} /></label>
             </div>
             <label className="field">Service areas<input name="serviceAreas" maxLength={400} defaultValue={m?.serviceAreas} placeholder="Baner, Wakad, Hinjawadi" /><small>Used for location-based lead routing.</small></label>
-            <label className="field">{m ? "Reset password" : "Sign-in password"} <small>Optional · min 10 characters with letters and numbers</small><input name="password" type="password" autoComplete="new-password" minLength={10} maxLength={128} placeholder={m?.passwordHash === "set" ? "Leave blank to keep the current password" : "Leave blank to add without sign-in"} /></label>
+            <label className="field">{m ? "Reset password" : "Sign-in password"} <small>Optional · min 8 characters with letters and numbers</small><input name="password" type="password" autoComplete="new-password" minLength={8} maxLength={128} placeholder={m?.passwordHash === "set" ? "Leave blank to keep the current password" : "Leave blank to add without sign-in"} /></label>
             <label className="checkbox-label"><input type="checkbox" name="active" defaultChecked={m?.active ?? true} disabled={self} />Active — inactive users cannot sign in and are excluded from routing</label>
           </fieldset>{error && <p className="form-error" role="alert">{error}</p>}</div>
           <div className="modal-footer"><button type="button" className="btn secondary" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy}><UserRoundPlus size={14} />{m ? "Save user" : "Add user"}</button></div>
@@ -414,7 +449,7 @@ export function Settings() {
       />
       <section className="panel database-panel">
         <div className="panel-head">
-          <div><h2>Database & storage</h2><p>Every record is stored in PostgreSQL — nothing is kept only in the browser.</p></div>
+          <div><h2>Database & storage</h2><p>Every record is stored in Google Sheets primary database — nothing is kept only in the browser.</p></div>
           <span className="db-badge"><i />Connected</span>
         </div>
         <div className="db-stats">
@@ -430,7 +465,7 @@ export function Settings() {
             <div className="db-stat" key={String(label)}><small>{label}</small><b>{Number(count).toLocaleString()}</b></div>
           ))}
         </div>
-        <p className="db-note">Records persist across restarts and are scoped by role. Back up the PostgreSQL database (and keep <code>CRM_VAULT_KEY</code> safe) to preserve encrypted documents.</p>
+        <p className="db-note">Records persist across restarts in Google Sheets and are scoped by role. Keep your Google Sheets credentials (and <code>CRM_VAULT_KEY</code>) safe to preserve encrypted documents.</p>
       </section>
       <form
         className="settings-form"

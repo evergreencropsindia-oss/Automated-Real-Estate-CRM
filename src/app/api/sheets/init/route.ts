@@ -1,7 +1,25 @@
+import { resolveViewer } from "@/lib/access";
 import { ensureSheetTabs, sheetsConfigured } from "@/lib/sheets-db";
-import { NextResponse } from "next/server";
+import { ensureAdminShahid, ensureDefaultSettings } from "@/lib/sheets-store";
+import { getMember } from "@/lib/workspace";
+import { NextRequest, NextResponse } from "next/server";
 
-export async function POST() {
+export async function POST(req: NextRequest) {
+  const viewer = await resolveViewer(req.cookies);
+  if (viewer === null) {
+    return NextResponse.json(
+      { error: "Authentication required." },
+      { status: 401 },
+    );
+  }
+  const user = await getMember(viewer);
+  if (!user || !user.active || user.role !== "Admin") {
+    return NextResponse.json(
+      { error: "Administrator access required." },
+      { status: 403 },
+    );
+  }
+
   if (!sheetsConfigured()) {
     return NextResponse.json(
       {
@@ -14,6 +32,8 @@ export async function POST() {
 
   try {
     const result = await ensureSheetTabs();
+    await ensureAdminShahid();
+    await ensureDefaultSettings();
     return NextResponse.json({
       ok: true,
       createdTabs: result.created,
@@ -21,7 +41,10 @@ export async function POST() {
   } catch (err) {
     return NextResponse.json(
       {
-        error: err instanceof Error ? err.message : "Failed to initialize Google Sheets.",
+        error:
+          err instanceof Error
+            ? err.message
+            : "Failed to initialize Google Sheets.",
       },
       { status: 500 },
     );

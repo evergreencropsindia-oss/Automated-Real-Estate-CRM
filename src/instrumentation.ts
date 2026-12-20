@@ -2,8 +2,9 @@ export async function register() {
   if (
     process.env.NEXT_RUNTIME !== "nodejs" ||
     process.env.NEXT_PHASE === "phase-production-build"
-  )
+  ) {
     return;
+  }
   const global = globalThis as typeof globalThis & {
     estateflowWorker?: ReturnType<typeof setInterval>;
   };
@@ -13,6 +14,8 @@ export async function register() {
     if (running) return;
     running = true;
     try {
+      const { sheetsConfigured } = await import("@/lib/sheets-db");
+      if (!sheetsConfigured()) return;
       const { runFollowups } = await import("@/lib/automation");
       await runFollowups();
     } catch {

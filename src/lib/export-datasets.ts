@@ -155,11 +155,11 @@ export function datasetSheets(dataset: string, w: Workspace, scope: ReportScope)
 
   if (dataset === "users") return { filename: "users", sheets: [{
     name: "Users", title: "Users and access", subtitle: "Team roles, targets and login state", columns: [
-      { header: "User", key: "name", width: 22 }, { header: "Email (login ID)", key: "email", width: 28 }, { header: "Role", key: "role", width: 15 },
+      { header: "User", key: "name", width: 22 }, { header: "Username", key: "username", width: 20 }, { header: "Email (login ID)", key: "email", width: 28 }, { header: "Role", key: "role", width: 15 },
       { header: "Title", key: "title", width: 18 }, { header: "Phone", key: "phone", width: 15 }, { header: "Service areas", key: "areas", width: 26 },
       { header: "Clients", key: "clients", width: 9, num: "int" }, { header: "Open leads", key: "leads", width: 10, num: "int" },
       { header: "Monthly target (INR)", key: "target", width: 17, num: "money" }, { header: "Password set", key: "password", width: 12 }, { header: "Status", key: "active", width: 10 },
-    ], rows: w.members.map((m) => ({ name: m.name, email: m.email, role: m.role, title: m.title, phone: m.phone, areas: m.serviceAreas, clients: w.clients.filter((c) => c.ownerId === m.id).length, leads: w.leads.filter((l) => l.memberId === m.id && l.stage !== "Deal closed").length, target: money(F ? m.monthlyTarget : null), password: m.passwordHash ? "Yes" : "No", active: m.active ? "Active" : "Inactive" })),
+    ], rows: w.members.map((m) => ({ name: m.name, username: m.username || m.email, email: m.email, role: m.role, title: m.title, phone: m.phone, areas: m.serviceAreas, clients: w.clients.filter((c) => c.ownerId === m.id).length, leads: w.leads.filter((l) => l.memberId === m.id && l.stage !== "Deal closed").length, target: money(F ? m.monthlyTarget : null), password: m.passwordHash ? "Yes" : "No", active: m.active ? "Active" : "Inactive" })),
   }] };
 
   if (dataset === "worksheets") { const team = w.members; return { filename: "daily-worksheet", sheets: [{

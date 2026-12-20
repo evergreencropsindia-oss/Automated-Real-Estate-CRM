@@ -17,6 +17,7 @@ import {
   Pencil,
   ShieldCheck,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import { useState } from "react";
 import { useCRM } from "../context";
@@ -36,8 +37,10 @@ export default function LoanCase({
   clientId: number;
   initialTab?: string;
 }) {
-  const { data, close, open } = useCRM();
+  const { data, close, open, act, busy } = useCRM();
   const [tab, setTab] = useState(initialTab);
+  const [confirmDeleteProfile, setConfirmDeleteProfile] = useState(false);
+  const [confirmDeleteApp, setConfirmDeleteApp] = useState<number | null>(null);
   const c = data.clients.find((c) => c.id === clientId),
     profile = data.finance.profiles.find((p) => p.clientId === clientId);
   if (!c) return null;
@@ -108,15 +111,46 @@ export default function LoanCase({
           </p>
         </div>
         {data.permissions.manageLoans && (
-          <button
-            className="btn secondary mini-btn"
-            onClick={() => open({ kind: "loanIntake", clientId })}
-          >
-            <Pencil size={13} />
-            Edit intake
-          </button>
+          <div className="row-actions">
+            <button
+              className="btn secondary mini-btn"
+              onClick={() => open({ kind: "loanIntake", clientId })}
+            >
+              <Pencil size={13} />
+              Edit intake
+            </button>
+            <button
+              className="btn secondary mini-btn danger-text"
+              disabled={busy}
+              onClick={() => setConfirmDeleteProfile(true)}
+            >
+              <Trash2 size={13} />
+              Delete case
+            </button>
+          </div>
         )}
       </div>
+      {confirmDeleteProfile && (
+        <div className="confirm-box" style={{ margin: "12px 22px 0" }}>
+          <b>Delete loan case for {c.name}?</b>
+          <p>
+            This removes the client’s loan profile and all linked loan applications.
+          </p>
+          <button
+            className="btn danger mini-btn"
+            disabled={busy}
+            onClick={async () => {
+              const r = await act("loan.delete", { clientId });
+              if (r.ok) close();
+            }}
+          >
+            Confirm delete
+          </button>
+          <button className="text-action" onClick={() => setConfirmDeleteProfile(false)}>
+            Keep loan case
+          </button>
+        </div>
+      )}
       <div className="loan-case-summary">
         <span>
           <small>Loan requested</small>
@@ -197,22 +231,56 @@ export default function LoanCase({
             {applications.map((a) => {
               const l = data.finance.lenders.find((l) => l.id === a.lenderId);
               return (
-                <button
-                  key={a.id}
-                  className="case-application-row"
-                  onClick={() => open({ kind: "loanApplication", id: a.id })}
-                >
-                  {l && <LenderMark lender={l} />}
-                  <span>
-                    <b>{l?.name}</b>
-                    <small>
-                      {a.reference || `Local draft #${a.id}`} ·{" "}
-                      {money(a.requestedAmount)}
-                    </small>
-                  </span>
-                  <FinanceStatus value={a.status} />
-                  <ArrowUpRight size={14} />
-                </button>
+                <div key={a.id}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <button
+                      className="case-application-row"
+                      style={{ flex: 1 }}
+                      onClick={() => open({ kind: "loanApplication", id: a.id })}
+                    >
+                      {l && <LenderMark lender={l} />}
+                      <span>
+                        <b>{l?.name}</b>
+                        <small>
+                          {a.reference || `Local draft #${a.id}`} ·{" "}
+                          {money(a.requestedAmount)}
+                        </small>
+                      </span>
+                      <FinanceStatus value={a.status} />
+                      <ArrowUpRight size={14} />
+                    </button>
+                    {data.permissions.manageLoans && (
+                      <button
+                        className="icon-btn outlined danger-text"
+                        aria-label={`Delete application for ${l?.name || a.id}`}
+                        title="Delete application"
+                        disabled={busy}
+                        onClick={() => setConfirmDeleteApp(a.id)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                  {confirmDeleteApp === a.id && (
+                    <div className="confirm-box">
+                      <b>Delete application with {l?.name || "lender"}?</b>
+                      <p>This permanently removes this loan application draft.</p>
+                      <button
+                        className="btn danger mini-btn"
+                        disabled={busy}
+                        onClick={async () => {
+                          const r = await act("loan.application.delete", { id: a.id });
+                          if (r.ok) setConfirmDeleteApp(null);
+                        }}
+                      >
+                        Confirm delete
+                      </button>
+                      <button className="text-action" onClick={() => setConfirmDeleteApp(null)}>
+                        Keep application
+                      </button>
+                    </div>
+                  )}
+                </div>
               );
             })}
             {!applications.length && (

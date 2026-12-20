@@ -1,200 +1,478 @@
-import { getRows, sheetsConfigured } from "@/lib/sheets-db";
-import { adminPermission, defaultPermission } from "@/lib/permissions";
-import type { Workspace } from "@/lib/model";
+import type { Workspace } from "./model";
+import { adminPermission, defaultPermission } from "./permissions";
+import {
+  ALL_SHEET_TABS,
+  batchGetRows,
+  getRows,
+  sheetsConfigured,
+} from "./sheets-db";
+import {
+  computeBusinessCompletion,
+  defaultBusinessProfile,
+  defaultIntegrations,
+  defaultInvoiceSettings,
+  defaultPermissionsMatrix,
+  defaultWorkspaceSettings,
+  ensureAdminShahid,
+  ensureDefaultSettings,
+  extractBusinessProfile,
+  extractIntegrations,
+  extractInvoiceSettings,
+  extractPermissionsMatrix,
+  extractWorkspaceSettings,
+  maskMember,
+  needsDefaultSettings,
+  needsShahidRepair,
+  parseJson,
+  parseSettingsMap,
+  rowToActivity,
+  rowToAudit,
+  rowToClient,
+  rowToCommissionAgreement,
+  rowToDealTask,
+  rowToDeveloper,
+  rowToInvoice,
+  rowToLead,
+  rowToLender,
+  rowToLoanApplication,
+  rowToLoanProfile,
+  rowToMember,
+  rowToProperty,
+  rowToPropertyPhoto,
+  rowToQuotation,
+  rowToReceipt,
+  rowToReraProject,
+  rowToStageChange,
+  rowToTask,
+  rowToVaultDocument,
+  rowToVisit,
+  type FinanceEventRow,
+  type PartnerProfileRow,
+  type WorksheetDeliveryRow,
+  type WorksheetRow,
+} from "./sheets-store";
+import { vaultConfigured } from "./vault";
 
-function num(v: string | undefined, fallback = 0): number {
-  const n = Number(v);
-  return Number.isFinite(n) ? n : fallback;
-}
+// Read all relational tabs in 1 batchGet call, intentionally excluding BlobChunks
+// so binary payloads are only fetched on-demand during file downloads.
+const WORKSPACE_TABS = ALL_SHEET_TABS.filter((tab) => tab !== "BlobChunks");
 
-function bool(v: string | undefined, fallback = false): boolean {
-  if (v === undefined || v === "") return fallback;
-  return v === "true" || v === "1" || v === "yes";
-}
-
-export async function loadWorkspaceFromSheets(memberId?: number): Promise<Workspace> {
+export async function loadWorkspaceFromSheets(
+  viewerId?: number | null,
+): Promise<Workspace> {
   const configured = sheetsConfigured();
-  const [memberRows, clientRows, leadRows, propertyRows, visitRows, activityRows] = configured
-    ? await Promise.all([
-        getRows("Members"),
-        getRows("Clients"),
-        getRows("Leads"),
-        getRows("Properties"),
-        getRows("Visits"),
-        getRows("Activities"),
-      ])
-    : [[], [], [], [], [], []];
 
-  const defaultMember = {
+  const raw: Record<string, Record<string, string>[]> = configured
+    ? await batchGetRows(WORKSPACE_TABS)
+    : Object.fromEntries(WORKSPACE_TABS.map((t) => [t, []]));
+
+  if (configured) {
+    if (needsShahidRepair(raw.Members ?? [])) {
+      await ensureAdminShahid(raw.Members);
+      raw.Members = await getRows("Members");
+    }
+    if (needsDefaultSettings(raw.Settings ?? [], raw.Lenders ?? [])) {
+      await ensureDefaultSettings(raw.Settings, raw.Lenders);
+      const refreshed = await batchGetRows(["Settings", "Lenders"]);
+      raw.Settings = refreshed.Settings ?? raw.Settings;
+      raw.Lenders = refreshed.Lenders ?? raw.Lenders;
+    }
+  }
+
+  const rawMembers = (raw.Members ?? [])
+    .map((r, i) => rowToMember(r, i))
+    .sort((a, b) => a.id - b.id);
+
+  const fallbackMember = {
     id: 1,
-    name: "Admin",
-    email: "admin@estateflow.local",
-    role: "Admin" as const,
-    active: true,
+    name: "Shahid",
+    username: "Shahid",
+    email: "shahid@estateflow.local",
+    role: "Admin",
+    color: "sage",
+    title: "Workspace administrator",
+    phone: "",
     serviceAreas: "",
-    whatsappNumber: "",
-    whatsappOptIn: false,
+    active: true,
+    monthlyTarget: 0,
+    personalWhatsapp: "",
+    worksheetOptIn: false,
     passwordHash: "",
-    createdAt: new Date(),
+    createdAt: new Date().toISOString(),
   };
 
-  const team = memberRows.length
-    ? memberRows.map((r, i) => ({
-        id: num(r.id, i + 1),
-        name: r.name || `Member ${i + 1}`,
-        email: r.email || "",
-        role: (r.role || "Admin") as "Admin" | "Staff" | "Channel Partner",
-        active: bool(r.active, true),
-        serviceAreas: r.service_areas || "",
-        whatsappNumber: r.whatsapp_number || "",
-        whatsappOptIn: false,
-        passwordHash: "",
-        createdAt: new Date(),
-      }))
-    : [defaultMember];
+  const team = (rawMembers.length > 0 ? rawMembers : [fallbackMember]).map(
+    maskMember,
+  );
+  const currentMember =
+    (viewerId !== undefined && viewerId !== null
+      ? team.find((m) => m.id === viewerId)
+      : undefined) ||
+    team.find((m) => m.role === "Admin" && m.active) ||
+    team[0];
 
-  const currentMember = team.find((m) => m.id === memberId) || team[0];
-  const perms =
+  const settingsMap = parseSettingsMap(raw.Settings ?? []);
+  const workspaceSettings = configured
+    ? extractWorkspaceSettings(settingsMap)
+    : defaultWorkspaceSettings();
+  const baseBusiness = configured
+    ? extractBusinessProfile(settingsMap)
+    : defaultBusinessProfile();
+  const permissionsByRole = configured
+    ? extractPermissionsMatrix(settingsMap)
+    : defaultPermissionsMatrix();
+  const integrationRows = configured
+    ? extractIntegrations(settingsMap)
+    : defaultIntegrations();
+  const invoiceSettingsRow = configured
+    ? extractInvoiceSettings(settingsMap)
+    : defaultInvoiceSettings();
+
+  const partnerProfiles = parseJson<PartnerProfileRow[]>(
+    settingsMap.get("partner_profiles")?.value,
+    [],
+  );
+  const allFinanceEvents = parseJson<FinanceEventRow[]>(
+    settingsMap.get("finance_events")?.value,
+    [],
+  );
+  const worksheetRows = parseJson<WorksheetRow[]>(
+    settingsMap.get("worksheets")?.value,
+    [],
+  );
+  const worksheetDeliveryRows = parseJson<WorksheetDeliveryRow[]>(
+    settingsMap.get("worksheet_deliveries")?.value,
+    [],
+  );
+
+  const fallbackPerms =
     currentMember.role === "Admin"
       ? adminPermission()
       : defaultPermission(currentMember.role);
+  const perms =
+    currentMember.role === "Admin"
+      ? adminPermission()
+      : permissionsByRole.find((r) => r.role === currentMember.role) ||
+        fallbackPerms;
 
-  const clients = clientRows.map((r, i) => ({
-    id: num(r.id, i + 1),
-    name: r.name || "",
-    phone: r.phone || "",
-    email: r.email || "",
-    ownerId: num(r.owner_id, currentMember.id),
-    budget: num(r.budget, 0),
-    location: r.location || "",
-    bedrooms: num(r.bedrooms, 0),
-    areaSqft: num(r.area_sqft, 0),
-    stage: r.stage || "New",
-    consent: bool(r.consent, true),
-    notes: r.notes || "",
-    tags: "",
-    engagementScore: 0,
-    source: "Google Sheets",
-    createdAt: r.created_at ? new Date(r.created_at) : new Date(),
-    updatedAt: r.created_at ? new Date(r.created_at) : new Date(),
-  })) as unknown as Workspace["clients"];
+  const scoped = currentMember.role !== "Admin";
 
-  const leads = leadRows.map((r, i) => ({
-    id: num(r.id, i + 1),
-    clientId: num(r.client_id, 0) || null,
-    name: r.name || "",
-    phone: r.phone || "",
-    email: r.email || "",
-    source: r.source || "Website",
-    stage: r.stage || "New",
-    memberId: num(r.owner_id, currentMember.id),
-    propertyInterest: r.property_interest || "",
-    createdAt: r.created_at ? new Date(r.created_at) : new Date(),
-  })) as unknown as Workspace["leads"];
+  const allLeads = (raw.Leads ?? [])
+    .map((r, i) => rowToLead(r, i, currentMember.id))
+    .sort(
+      (a, b) =>
+        b.createdAt.localeCompare(a.createdAt) || b.id - a.id,
+    );
 
-  const properties = propertyRows.map((r, i) => ({
-    id: num(r.id, i + 1),
-    title: r.title || "",
-    location: r.location || "",
-    price: num(r.price, 0),
-    bedrooms: num(r.bedrooms, 0),
-    areaSqft: num(r.area_sqft, 0),
-    type: r.type || "Apartment",
-    status: r.status || "Available",
-    developerId: num(r.developer_id, 0) || null,
-    createdAt: r.created_at ? new Date(r.created_at) : new Date(),
-  })) as unknown as Workspace["properties"];
+  const leads = scoped
+    ? allLeads.filter((l) => l.memberId === currentMember.id)
+    : allLeads;
+  const leadIds = new Set(leads.map((l) => l.id));
 
-  const visits = visitRows.map((r, i) => ({
-    id: num(r.id, i + 1),
-    clientId: num(r.client_id, 0) || null,
-    propertyId: num(r.property_id, 0),
-    memberId: num(r.member_id, currentMember.id),
-    scheduledAt: r.visit_date ? new Date(r.visit_date) : new Date(),
-    status: r.status || "Scheduled",
-    notes: r.notes || "",
-    createdAt: r.created_at ? new Date(r.created_at) : new Date(),
-  })) as unknown as Workspace["visits"];
+  // Build clientId -> leadId fallback map for legacy rows without lead_id
+  const clientToLeadMap = new Map<number, number>();
+  for (const l of allLeads) {
+    if (l.clientId && !clientToLeadMap.has(l.clientId)) {
+      clientToLeadMap.set(l.clientId, l.id);
+    }
+  }
 
-  const activities = activityRows.map((r, i) => ({
-    id: num(r.id, i + 1),
-    clientId: num(r.client_id, 0) || null,
-    leadId: num(r.lead_id, 0) || null,
-    memberId: num(r.member_id, currentMember.id),
-    type: r.type || "Note",
-    summary: r.summary || "",
-    createdAt: r.created_at ? new Date(r.created_at) : new Date(),
-  })) as unknown as Workspace["activities"];
+  const allClients = (raw.Clients ?? [])
+    .map((r, i) => rowToClient(r, i))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const clients = perms.viewAllClients
+    ? allClients
+    : allClients.filter((c) => c.ownerId === currentMember.id);
+  const clientIds = new Set(clients.map((c) => c.id));
+
+  const properties = (raw.Properties ?? [])
+    .map((r, i) => rowToProperty(r, i))
+    .sort((a, b) => a.id - b.id);
+
+  const allVisits = (raw.Visits ?? [])
+    .map((r, i) => rowToVisit(r, i, clientToLeadMap))
+    .sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
+  const visits = scoped
+    ? allVisits.filter((v) => leadIds.has(v.leadId))
+    : allVisits;
+
+  const allActivities = (raw.Activities ?? [])
+    .map((r, i) => rowToActivity(r, i, clientToLeadMap))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const activities = (
+    scoped
+      ? allActivities.filter((a) => leadIds.has(a.leadId))
+      : allActivities
+  ).slice(0, 3000);
+
+  const allStageChanges = (raw.StageChanges ?? [])
+    .map((r, i) => rowToStageChange(r, i))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const stageChanges = (
+    scoped
+      ? allStageChanges.filter((s) => leadIds.has(s.leadId))
+      : allStageChanges
+  ).slice(0, 400);
+
+  const auditLog = perms.manageAccess
+    ? (raw.Audit ?? [])
+        .map((r, i) => rowToAudit(r, i))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 120)
+    : [];
+
+  // Finance module
+  const canLoans = perms.viewLoans && perms.viewFinancials;
+
+  const loanProfiles = canLoans
+    ? (raw.LoanProfiles ?? [])
+        .map((r, i) => rowToLoanProfile(r, i))
+        .filter((p) => clientIds.has(p.clientId))
+    : [];
+
+  const lenderRows =
+    canLoans || perms.manageLenders
+      ? (raw.Lenders ?? [])
+          .map((r, i) => rowToLender(r, i))
+          .sort((a, b) => a.id - b.id)
+      : [];
+
+  const loanApplications = canLoans
+    ? (raw.LoanApplications ?? [])
+        .map((r, i) => rowToLoanApplication(r, i))
+        .filter((a) => clientIds.has(a.clientId))
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    : [];
+
+  const vaultDocuments = perms.viewVault
+    ? (raw.VaultDocuments ?? [])
+        .map((r, i) => rowToVaultDocument(r, i))
+        .filter((d) => clientIds.has(d.clientId))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map(({ checksum: _c, chunkCount: _cc, ...safe }) => safe)
+    : [];
+
+  const financeEvents =
+    canLoans || perms.viewVault
+      ? allFinanceEvents
+          .filter((e) => e.clientId !== null && clientIds.has(e.clientId))
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .slice(0, 180)
+      : [];
+
+  // Operations module
+  const financeAccess = perms.manageBilling || perms.viewFinancials;
+  const quoteAccess = financeAccess || perms.viewReports;
+
+  const parsedQuotations = (raw.Quotations ?? []).map((r, i) =>
+    rowToQuotation(r, i),
+  );
+  const quotations = quoteAccess
+    ? parsedQuotations
+        .map((x) => x.quotation)
+        .filter((q) => clientIds.has(q.clientId))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    : [];
+  const quotationIds = new Set(quotations.map((q) => q.id));
+  const quotationItems = quoteAccess
+    ? parsedQuotations
+        .flatMap((x) => x.items)
+        .filter((item) => quotationIds.has(item.quotationId))
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+    : [];
+
+  const tasks = perms.manageTasks
+    ? (raw.Tasks ?? [])
+        .map((r, i) => rowToTask(r, i))
+        .filter((t) =>
+          perms.viewAllClients
+            ? (t.clientId !== null && clientIds.has(t.clientId)) ||
+              t.assigneeId === currentMember.id ||
+              t.assigneeId === null
+            : t.assigneeId === currentMember.id ||
+              (t.clientId !== null && clientIds.has(t.clientId)),
+        )
+        .sort((a, b) => (a.dueAt || "").localeCompare(b.dueAt || ""))
+    : [];
+
+  const worksheets =
+    perms.sendWorksheet || perms.manageTasks
+      ? [...worksheetRows]
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .slice(0, 30)
+      : [];
+
+  const worksheetDeliveries =
+    perms.sendWorksheet || perms.manageTasks
+      ? [...worksheetDeliveryRows]
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .slice(0, 120)
+      : [];
+
+  const reraProjects = perms.manageRera
+    ? (raw.ReraProjects ?? [])
+        .map((r, i) => rowToReraProject(r, i))
+        .sort((a, b) =>
+          (b.registrationDate || "").localeCompare(a.registrationDate || ""),
+        )
+        .slice(0, 200)
+    : [];
+
+  const scopedPartners =
+    perms.managePartnerProfile || perms.manageAccess ? partnerProfiles : [];
+
+  const opsTeam =
+    perms.sendWorksheet || perms.manageTasks ? team : [];
+
+  const developers =
+    perms.viewReports ||
+    perms.manageInventory ||
+    perms.managePartnerProfile ||
+    perms.manageCommission ||
+    financeAccess
+      ? (raw.Developers ?? [])
+          .map((r, i) => rowToDeveloper(r, i))
+          .sort((a, b) => a.id - b.id)
+      : [];
+
+  const commissionAgreements =
+    perms.manageCommission ||
+    perms.managePartnerProfile ||
+    perms.viewReports ||
+    financeAccess
+      ? (raw.CommissionAgreements ?? [])
+          .map((r, i) => rowToCommissionAgreement(r, i))
+          .sort((a, b) => a.developerId - b.developerId || a.id - b.id)
+      : [];
+
+  const parsedInvoices = (raw.Invoices ?? []).map((r, i) =>
+    rowToInvoice(r, i),
+  );
+  const invoices =
+    financeAccess || perms.viewReports
+      ? parsedInvoices
+          .map((x) => x.invoice)
+          .filter((inv) =>
+            perms.viewAllClients
+              ? true
+              : (inv.clientId !== null && clientIds.has(inv.clientId)) ||
+                inv.createdById === currentMember.id,
+          )
+          .sort(
+            (a, b) =>
+              b.issueDate.localeCompare(a.issueDate) || b.id - a.id,
+          )
+      : [];
+  const invoiceIds = new Set(invoices.map((i) => i.id));
+  const invoiceItems = invoiceIds.size
+    ? parsedInvoices
+        .flatMap((x) => x.items)
+        .filter((item) => invoiceIds.has(item.invoiceId))
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+    : [];
+
+  const receipts = invoiceIds.size
+    ? (raw.Receipts ?? [])
+        .map((r, i) => rowToReceipt(r, i))
+        .filter((r) => invoiceIds.has(r.invoiceId))
+        .sort(
+          (a, b) =>
+            b.receivedAt.localeCompare(a.receivedAt) || b.id - a.id,
+        )
+    : [];
+
+  const dealTasks = (raw.DealTasks ?? [])
+    .map((r, i) => rowToDealTask(r, i))
+    .filter((d) =>
+      perms.viewAllClients
+        ? leadIds.size > 0
+          ? leadIds.has(d.leadId)
+          : true
+        : d.assigneeId === currentMember.id,
+    )
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const propertyPhotos = (raw.PropertyPhotos ?? [])
+    .map((r, i) => {
+      const m = rowToPropertyPhoto(r, i);
+      return {
+        id: m.id,
+        propertyId: m.propertyId,
+        name: m.name,
+        mimeType: m.mimeType,
+        size: m.size,
+        caption: m.caption,
+        sortOrder: m.sortOrder,
+        isCover: m.isCover,
+        createdAt: m.createdAt,
+      };
+    })
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id);
 
   return {
     finance: {
-      profiles: [],
-      lenders: [],
-      applications: [],
-      documents: [],
-      events: [],
-      vaultReady: false,
-      privateWorkspace: false,
-    } as unknown as Workspace["finance"],
+      profiles: loanProfiles,
+      lenders: lenderRows,
+      applications: loanApplications,
+      documents: vaultDocuments,
+      events: financeEvents,
+      vaultReady: vaultConfigured(),
+      privateWorkspace: true,
+    },
     operations: {
-      quotations: [],
-      quotationItems: [],
-      tasks: [],
-      dealTasks: [],
-      propertyPhotos: [],
-      invoiceSettings: null,
-      worksheets: [],
-      worksheetDeliveries: [],
-      reraProjects: [],
-      partnerProfiles: [],
-      team: team as unknown as Workspace["members"],
-      developers: [],
-      commissionAgreements: [],
-      invoices: [],
-      invoiceItems: [],
-      receipts: [],
-      reraFeedConfigured: false,
-      worksheetTemplate: false,
-    } as unknown as Workspace["operations"],
-    privateAccess: false,
+      quotations,
+      quotationItems,
+      tasks,
+      dealTasks,
+      propertyPhotos,
+      invoiceSettings: invoiceSettingsRow,
+      worksheets,
+      worksheetDeliveries,
+      reraProjects,
+      partnerProfiles: scopedPartners,
+      team: opsTeam,
+      developers,
+      commissionAgreements,
+      invoices,
+      invoiceItems,
+      receipts,
+      reraFeedConfigured: !!process.env.RERA_FEED_URL,
+      worksheetTemplate: !!process.env.WHATSAPP_WORKSHEET_TEMPLATE,
+    },
+    privateAccess: true,
     leads,
     clients,
     properties,
     visits,
     activities,
-    stageChanges: [],
-    members: team as unknown as Workspace["members"],
-    currentMember: currentMember as unknown as Workspace["currentMember"],
-    settings: {
-      id: 1,
-      workspaceName: "EstateFlow (Google Sheets)",
-      followUpHours: 48,
-      autoQualify: true,
-      autoMatch: true,
-    } as unknown as Workspace["settings"],
-    permissions: perms as unknown as Workspace["permissions"],
-    permissionsByRole: [perms] as unknown as Workspace["permissionsByRole"],
+    stageChanges,
+    members: team,
+    currentMember,
+    settings: workspaceSettings,
+    permissions: perms,
+    permissionsByRole,
     business: {
-      id: 1,
-      name: "EstateFlow",
-      whatsappNumber: "",
-      city: "",
-      serviceAreas: "",
-      focus: "",
-      workingHours: "",
-      description: "",
-      routingStrategy: "round_robin",
-      completion: 0,
-    } as unknown as Workspace["business"],
-    integrations: [],
-    audit: [],
+      ...baseBusiness,
+      completion: computeBusinessCompletion(baseBusiness),
+    },
+    integrations: integrationRows,
+    audit: auditLog,
     now: new Date().toISOString(),
     connections: {
-      "Meta Ads": false,
-      "Google Ads": false,
-      Website: false,
-      "Property portal": false,
-      WhatsApp: false,
+      "Meta Ads": !!(
+        process.env.META_ACCESS_TOKEN &&
+        process.env.META_APP_SECRET &&
+        process.env.META_VERIFY_TOKEN
+      ),
+      "Google Ads": !!process.env.GOOGLE_LEAD_KEY,
+      Website: !!process.env.LEAD_WEBHOOK_SECRET,
+      "Property portal": !!process.env.LEAD_WEBHOOK_SECRET,
+      WhatsApp: !!(
+        process.env.WHATSAPP_TOKEN &&
+        process.env.WHATSAPP_PHONE_ID &&
+        process.env.META_APP_SECRET &&
+        process.env.META_VERIFY_TOKEN
+      ),
     },
   };
 }

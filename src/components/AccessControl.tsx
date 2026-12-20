@@ -30,9 +30,10 @@ export default function AccessControlPage() {
       return out;
     },
   );
-  const canAccess = data.permissions.manageAccess;
-  const canTeam = data.permissions.manageTeam;
-  if (!canAccess && !canTeam)
+  const isAdmin = data.currentMember.role === "Admin";
+  const canAccess = isAdmin && data.permissions.manageAccess;
+  const canTeam = isAdmin && data.permissions.manageTeam;
+  if (!isAdmin || (!canAccess && !canTeam))
     return (
       <div className="page-enter">
         <Heading
@@ -93,7 +94,7 @@ export default function AccessControlPage() {
         <div className="tabs">
           {[
             ["Permissions", "shield"],
-            ["Team access", "team"],
+            ...(isAdmin ? [["Team access", "team"]] : []),
             ["Audit log", "log"],
           ].map(([label]) => (
             <button
@@ -171,7 +172,7 @@ export default function AccessControlPage() {
             </div>
           </div>
         )}
-        {tab === "Team access" && (
+        {tab === "Team access" && isAdmin && (
           <div className="table-scroll">
             <table className="data-table team-access-table">
               <thead>
@@ -204,7 +205,7 @@ export default function AccessControlPage() {
                                 <span className="soft-badge tiny">You</span>
                               )}
                             </b>
-                            <small>{m.email}</small>
+                            <small>{m.username || m.email}{m.username && m.email ? ` · ${m.email}` : ""}</small>
                           </span>
                         </div>
                       </td>

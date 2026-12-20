@@ -25,6 +25,7 @@ import {
   Phone,
   Send,
   Sparkles,
+  Trash2,
   Wallet,
   X,
 } from "lucide-react";
@@ -39,7 +40,8 @@ export default function LeadProfile({ id }: { id: number }) {
     [mode, setMode] = useState("Note"),
     [body, setBody] = useState(""),
     [shift, setShift] = useState<string | null>(null),
-    [shiftReason, setShiftReason] = useState("");
+    [shiftReason, setShiftReason] = useState(""),
+    [confirmDelete, setConfirmDelete] = useState(false);
   if (!lead) return null;
   const owner = data.members.find((m) => m.id === lead.memberId);
   const found = matches(lead, data.properties);
@@ -175,7 +177,36 @@ export default function LeadProfile({ id }: { id: number }) {
               <CalendarDays size={14} />
               Book visit
             </button>
+            <button
+              className="btn secondary danger-text"
+              disabled={busy}
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Trash2 size={14} />
+              Delete lead
+            </button>
           </div>
+          {confirmDelete && (
+            <div className="confirm-box">
+              <b>Delete {lead.name}?</b>
+              <p>
+                This permanently removes the lead, its scheduled visits, and activity timeline.
+              </p>
+              <button
+                className="btn danger mini-btn"
+                disabled={busy}
+                onClick={async () => {
+                  const r = await act("lead.delete", { id });
+                  if (r.ok) closeLead();
+                }}
+              >
+                Confirm delete
+              </button>
+              <button className="text-action" onClick={() => setConfirmDelete(false)}>
+                Keep lead
+              </button>
+            </div>
+          )}
         </section>
         <div className="tabs drawer-tabs">
           {["Overview", "Matches", "Activity"].map((t) => (

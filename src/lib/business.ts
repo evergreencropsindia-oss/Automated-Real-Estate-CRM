@@ -1,13 +1,18 @@
-import { db } from "@/db";
-import {
-  business,
-  clients,
-  integrations,
-  members,
-  settings,
-} from "@/db/schema";
-import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
+import {
+  createClient,
+  findClientByPhoneOrEmail,
+  getBusinessProfile,
+  listLeads,
+  listMembersRaw,
+  saveBusinessProfile,
+  saveSettings,
+  updateClient,
+  upsertIntegration,
+  type BusinessRow,
+  type ClientRow,
+  type MemberRow,
+} from "./sheets-store";
 
 export const ASSIGNMENT_STRATEGIES = [
   "Round robin",
@@ -17,15 +22,13 @@ export const ASSIGNMENT_STRATEGIES = [
 export const CLIENT_TYPES = ["Buyer", "Investor", "Tenant", "Seller"] as const;
 export const CLIENT_STATUS = ["Active", "Nurturing", "Archived"] as const;
 
-export async function getBusiness() {
-  const [row] = await db
-    .select()
-    .from(business)
-    .where(eq(business.id, 1))
-    .limit(1);
-  return row;
+export async function getBusiness(): Promise<BusinessRow> {
+  return getBusinessProfile();
 }
-export function businessCompletion(b: Awaited<ReturnType<typeof getBusiness>>) {
+
+export function businessCompletion(
+  b: Partial<BusinessRow> | undefined | null,
+): number {
   if (!b) return 0;
   const checks = [
     b.name,
@@ -43,6 +46,7 @@ export function businessCompletion(b: Awaited<ReturnType<typeof getBusiness>>) {
   const done = checks.filter((v) => String(v || "").trim().length > 1).length;
   return Math.round((done / checks.length) * 100);
 }
+
 export function whatsappConfigFrom(b: {
   name: string;
   city: string;
@@ -64,14 +68,32 @@ export function whatsappConfigFrom(b: {
     followup: `Hi {name}, ${b.name} here. Are you still exploring homes in ${b.city || "the city"}? Reply with your ideal area or budget and we’ll shortlist matching properties for you.`,
   };
 }
-export function enrichedBusiness(
-  b: NonNullable<Awaited<ReturnType<typeof getBusiness>>>,
-) {
+
+export function enrichedBusiness(b: BusinessRow) {
   return { ...b, completion: businessCompletion(b) };
 }
+
 export async function applyWhatsAppFromProfile(
-  profile: Omit<typeof business.$inferInsert, "id">,
-  actorName: string,
+  profile: Omit<
+    BusinessRow,
+    | "id"
+    | "whatsappStatus"
+    | "whatsappVerifyToken"
+    | "whatsappWelcome"
+    | "whatsappFollowup"
+    | "updatedAt"
+  > &
+    Partial<
+      Pick<
+        BusinessRow,
+        | "whatsappStatus"
+        | "whatsappVerifyToken"
+        | "whatsappWelcome"
+        | "whatsappFollowup"
+        | "updatedAt"
+      >
+    >,
+  _actorName: string,
 ) {
   const existing = await getBusiness();
   const verifyToken =
@@ -88,29 +110,15 @@ export async function applyWhatsAppFromProfile(
     process.env.META_APP_SECRET &&
     process.env.META_VERIFY_TOKEN
   );
-  const [saved] = await db
-    .insert(business)
-    .values({
-      ...profile,
-      id: 1,
-      whatsappVerifyToken: verifyToken,
-      whatsappWelcome: copy.welcome,
-      whatsappFollowup: copy.followup,
-      whatsappStatus: credentialsReady ? "Connected" : "Auto-configured",
-      updatedAt: new Date().toISOString(),
-    })
-    .onConflictDoUpdate({
-      target: business.id,
-      set: {
-        ...profile,
-        whatsappVerifyToken: verifyToken,
-        whatsappWelcome: copy.welcome,
-        whatsappFollowup: copy.followup,
-        whatsappStatus: credentialsReady ? "Connected" : "Auto-configured",
-        updatedAt: new Date().toISOString(),
-      },
-    })
-    .returning();
+
+  const saved = await saveBusinessProfile({
+    ...profile,
+    whatsappVerifyToken: verifyToken,
+    whatsappWelcome: copy.welcome,
+    whatsappFollowup: copy.followup,
+    whatsappStatus: credentialsReady ? "Connected" : "Auto-configured",
+  });
+
   const status = credentialsReady ? "Connected" : "Ready for credentials";
   for (const [source, detail] of [
     [
@@ -122,35 +130,17 @@ export async function applyWhatsAppFromProfile(
       `Page and verify token configured for ${saved.name}. Add the Meta app credentials to receive live leads.`,
     ],
   ] as const) {
-    await db
-      .insert(integrations)
-      .values({
-        source,
-        status,
-        detail,
-        verifyToken,
-        updatedAt: new Date().toISOString(),
-      })
-      .onConflictDoUpdate({
-        target: integrations.source,
-        set: {
-          status,
-          detail,
-          verifyToken,
-          updatedAt: new Date().toISOString(),
-        },
-      });
+    await upsertIntegration(source, status, detail, verifyToken);
   }
-  await db
-    .update(settings)
-    .set({
-      name: saved.name,
-      followup: true,
-      qualify: true,
-      matching: true,
-      followupText: copy.followup,
-    })
-    .where(eq(settings.id, 1));
+
+  await saveSettings({
+    name: saved.name,
+    followup: true,
+    qualify: true,
+    matching: true,
+    followupText: copy.followup,
+  });
+
   return {
     business: saved,
     verifyToken,
@@ -159,6 +149,7 @@ export async function applyWhatsAppFromProfile(
     followup: copy.followup,
   };
 }
+
 export async function linkClientForLead(input: {
   name: string;
   email?: string;
@@ -172,76 +163,59 @@ export async function linkClientForLead(input: {
   area?: number;
   color?: string;
   demo?: boolean;
-}) {
+}): Promise<ClientRow> {
   const phone = (input.phone || "").replace(/[^+\d]/g, "");
   const email = (input.email || "").trim().toLowerCase();
-  const matches: (typeof clients.$inferSelect)[] = [];
-  if (phone)
-    matches.push(
-      ...(await db
-        .select()
-        .from(clients)
-        .where(eq(clients.phone, phone))
-        .limit(1)),
-    );
-  if (!matches.length && email)
-    matches.push(
-      ...(await db
-        .select()
-        .from(clients)
-        .where(eq(clients.email, email))
-        .limit(1)),
-    );
-  const found = matches[0];
+  const found = await findClientByPhoneOrEmail(phone, email);
   if (found) {
-    const [updated] = await db
-      .update(clients)
-      .set({
-        name: found.name || input.name,
-        email: found.email || email,
-        phone: found.phone || phone,
-        consent: found.consent || !!input.consent,
-        budget: found.budget || Math.max(0, Number(input.budget) || 0),
-        location: found.location || input.location || "",
-        beds: found.beds || Math.max(0, Number(input.beds) || 0),
-        area: found.area || Math.max(0, Number(input.area) || 0),
-        lastContactAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(clients.id, found.id))
-      .returning();
-    return updated;
-  }
-  const [created] = await db
-    .insert(clients)
-    .values({
-      name: input.name.slice(0, 120),
-      email: email.slice(0, 250),
-      phone: phone.slice(0, 20),
-      source: input.source || "Manual",
-      ownerId: input.ownerId ?? null,
-      createdById: input.ownerId ?? null,
-      consent: !!input.consent,
-      location: input.location || "",
-      budget: Math.max(0, Number(input.budget) || 0),
-      beds: Math.max(0, Number(input.beds) || 0),
-      area: Math.max(0, Number(input.area) || 0),
-      color: input.color || "sage",
-      demo: !!input.demo,
-      score: 52,
+    const updated = await updateClient(found.id, {
+      name: found.name || input.name,
+      email: found.email || email,
+      phone: found.phone || phone,
+      consent: found.consent || !!input.consent,
+      budget: found.budget || Math.max(0, Number(input.budget) || 0),
+      location: found.location || input.location || "",
+      beds: found.beds || Math.max(0, Number(input.beds) || 0),
+      area: found.area || Math.max(0, Number(input.area) || 0),
       lastContactAt: new Date().toISOString(),
-    })
-    .returning();
-  return created;
+      updatedAt: new Date().toISOString(),
+    });
+    return updated ?? found;
+  }
+
+  return createClient({
+    name: input.name.slice(0, 120),
+    email: email.slice(0, 250),
+    phone: phone.slice(0, 20),
+    company: "",
+    clientType: "Buyer",
+    vertical: "Real estate",
+    homeLoan: false,
+    status: "Active",
+    source: input.source || "Manual",
+    ownerId: input.ownerId ?? null,
+    createdById: input.ownerId ?? null,
+    budget: Math.max(0, Number(input.budget) || 0),
+    location: input.location || "",
+    beds: Math.max(0, Number(input.beds) || 0),
+    area: Math.max(0, Number(input.area) || 0),
+    tags: "",
+    notes: "",
+    consent: !!input.consent,
+    score: 52,
+    color: input.color || "sage",
+    demo: !!input.demo,
+    lastContactAt: new Date().toISOString(),
+  });
 }
 
-export async function assignableTeam(location = "") {
-  const roster = await db
-    .select()
-    .from(members)
-    .where(and(eq(members.active, true), ne(members.role, "")));
+export async function assignableTeam(location = ""): Promise<MemberRow[]> {
+  const roster = (await listMembersRaw()).filter(
+    (m) => m.active && m.role !== "",
+  );
   const advisors = roster.filter((m) => m.role !== "Admin");
   if (!advisors.length) return roster.slice(0, 1);
+
   const b = await getBusiness();
   if (b?.assignmentStrategy === "Manual queue") return [];
   if (b?.assignmentStrategy === "Location match" && location) {
@@ -250,33 +224,26 @@ export async function assignableTeam(location = "") {
     );
     if (local.length) return local;
   }
-  const load = await db.execute(
-    sql`select member_id, count(*)::int as total from crm_leads where stage != 'Deal closed' group by member_id`,
-  );
-  const counts = new Map(
-    (load.rows as { member_id: number; total: number }[]).map((r) => [
-      r.member_id,
-      Number(r.total),
-    ]),
-  );
+
+  const allLeads = await listLeads();
+  const counts = new Map<number, number>();
+  for (const lead of allLeads) {
+    if (lead.stage !== "Deal closed") {
+      counts.set(lead.memberId, (counts.get(lead.memberId) ?? 0) + 1);
+    }
+  }
+
   return [...advisors].sort(
     (a, b) => (counts.get(a.id) || 0) - (counts.get(b.id) || 0) || a.id - b.id,
   );
 }
-export async function nextOwner(location = "") {
+
+export async function nextOwner(location = ""): Promise<MemberRow | undefined> {
   const b = await getBusiness();
   const team = await assignableTeam(location);
+  const roster = await listMembersRaw();
   if (!b?.autoAssign && b) {
-    const [admin] = await db
-      .select()
-      .from(members)
-      .where(eq(members.role, "Admin"))
-      .orderBy(asc(members.id))
-      .limit(1);
-    return admin;
+    return roster.find((m) => m.role === "Admin") || roster[0];
   }
-  return (
-    team[0] ||
-    (await db.select().from(members).orderBy(asc(members.id)).limit(1))[0]
-  );
+  return team[0] || roster[0];
 }
