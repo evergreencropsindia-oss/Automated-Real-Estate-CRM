@@ -122,11 +122,12 @@ export async function resolveViewer(jar: CookieReader): Promise<number | null> {
   ) {
     return null;
   }
+  let ident = "";
   try {
     const claim = JSON.parse(
       Buffer.from(payload, "base64url").toString("utf8"),
     );
-    const ident =
+    ident =
       typeof claim.email === "string"
         ? claim.email.trim()
         : typeof claim.username === "string"
@@ -135,19 +136,19 @@ export async function resolveViewer(jar: CookieReader): Promise<number | null> {
     if (!ident || !Number.isFinite(claim.expires) || claim.expires <= Date.now()) {
       return null;
     }
-    const norm = ident.toLowerCase();
-    const account = accounts().find(
-      (a) =>
-        a.email === norm ||
-        (a.username && a.username.toLowerCase() === norm),
-    );
-    const member = await findMemberByLogin(ident);
-    if (!member || !member.active) return null;
-    if (account) return member.role === account.role ? member.id : null;
-    return member.passwordHash ? member.id : null;
   } catch {
     return null;
   }
+  const norm = ident.toLowerCase();
+  const account = accounts().find(
+    (a) =>
+      a.email === norm ||
+      (a.username && a.username.toLowerCase() === norm),
+  );
+  const member = await findMemberByLogin(ident);
+  if (!member || !member.active) return null;
+  if (account) return member.role === account.role ? member.id : null;
+  return member.passwordHash ? member.id : null;
 }
 
 export async function authenticate(

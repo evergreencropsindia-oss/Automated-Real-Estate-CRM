@@ -10,10 +10,22 @@ import {
 } from "./sheets-store";
 import { loadWorkspaceFromSheets } from "./sheets-workspace";
 
+let workspaceEnsureInFlight: Promise<void> | null = null;
+
 export async function ensureWorkspace(): Promise<void> {
   if (!sheetsConfigured()) return;
-  await ensureSheetTabs();
-  await Promise.all([ensureAdminShahid(), ensureDefaultSettings()]);
+  if (workspaceEnsureInFlight) return workspaceEnsureInFlight;
+
+  workspaceEnsureInFlight = (async () => {
+    const { alreadyEnsured } = await ensureSheetTabs();
+    if (!alreadyEnsured) {
+      await Promise.all([ensureAdminShahid(), ensureDefaultSettings()]);
+    }
+  })().finally(() => {
+    workspaceEnsureInFlight = null;
+  });
+
+  return workspaceEnsureInFlight;
 }
 
 export async function loadWorkspace(memberId?: number): Promise<Workspace> {

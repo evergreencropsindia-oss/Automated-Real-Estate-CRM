@@ -461,7 +461,10 @@ function getSheetsClient(): sheets_v4.Sheets {
 
 // Structural metadata cache ONLY (never cache row data across requests for Vercel serverless coherence).
 let tabsEnsured = false;
-let ensureInFlight: Promise<{ created: string[] }> | null = null;
+let ensureInFlight: Promise<{
+  created: string[];
+  alreadyEnsured: boolean;
+}> | null = null;
 let lastSpreadsheetId = "";
 const sheetIds = new Map<string, number>();
 const tabHeaders = new Map<string, string[]>();
@@ -505,14 +508,20 @@ export async function withSheetLock<T>(
   }
 }
 
-export async function ensureSheetTabs(): Promise<{ created: string[] }> {
+export async function ensureSheetTabs(): Promise<{
+  created: string[];
+  alreadyEnsured: boolean;
+}> {
+  if (!sheetsConfigured()) {
+    return { created: [], alreadyEnsured: false };
+  }
   const spreadsheetId = getSpreadsheetId();
   if (lastSpreadsheetId !== spreadsheetId) {
     resetSheetMetadataCache();
     lastSpreadsheetId = spreadsheetId;
   }
   if (tabsEnsured) {
-    return { created: [] };
+    return { created: [], alreadyEnsured: true };
   }
   if (ensureInFlight) {
     return ensureInFlight;
@@ -615,7 +624,7 @@ export async function ensureSheetTabs(): Promise<{ created: string[] }> {
       }
 
       tabsEnsured = true;
-      return { created: missingTabs };
+      return { created: missingTabs, alreadyEnsured: false };
     } catch (error) {
       resetSheetMetadataCache();
       throw error;
