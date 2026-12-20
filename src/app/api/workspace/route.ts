@@ -83,11 +83,25 @@ import {
   updateVisit,
   type MemberRow,
 } from "@/lib/sheets-store";
-import { ensureWorkspace, getMember, loadWorkspace } from "@/lib/workspace";
+import { ensureWorkspace, loadWorkspace } from "@/lib/workspace";
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 
 export const dynamic = "force-dynamic";
+
+function sameOrigin(req: NextRequest): boolean {
+  const origin = req.headers.get("origin");
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host;
+    return (
+      originHost === req.headers.get("host") ||
+      originHost === req.headers.get("x-forwarded-host")
+    );
+  } catch {
+    return false;
+  }
+}
 
 const text = (v: unknown, max = 5000) =>
   String(v ?? "")
@@ -135,14 +149,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const origin = req.headers.get("origin");
-  if (
-    origin &&
-    new URL(origin).host !== req.headers.get("host") &&
-    new URL(origin).host !== req.headers.get("x-forwarded-host")
-  ) {
+  if (!sameOrigin(req)) {
     return NextResponse.json(
-      { error: "This request must originate from your workspace." },
+      { error: "Forbidden origin." },
       { status: 403 },
     );
   }
@@ -166,10 +175,10 @@ export async function POST(req: NextRequest) {
     }
 
     await ensureWorkspace();
-    const user = await getMember(viewer);
+    const user = await findMemberById(viewer);
     if (!user || !user.active) {
       return NextResponse.json(
-        { error: "Your session expired. Sign in again." },
+        { error: "Authentication required." },
         { status: 401 },
       );
     }
@@ -955,48 +964,50 @@ export async function POST(req: NextRequest) {
         "Enter a valid email address.",
       );
 
-      const allClients = await listClients();
-      const duplicate = allClients.find(
-        (c) =>
-          (phone && c.phone === phone) ||
-          (email && c.email.toLowerCase() === email),
-      );
-      demand(
-        !duplicate,
-        "A master client already exists with that phone or email. Open their record instead.",
-      );
-
       let ownerId: number | null = user.id;
       if (p.ownerId !== undefined && p.ownerId !== null && p.ownerId !== "") {
         allow("assignClients", "Assign clients");
         ownerId = num(p.ownerId) || null;
       }
 
-      const client = await createClient({
-        name,
-        phone,
-        email,
-        company: text(p.company, 120),
-        clientType: CLIENT_TYPES.includes(p.clientType as never)
-          ? (p.clientType as string)
-          : "Buyer",
-        vertical: text(p.vertical, 60) || "Real estate",
-        homeLoan: p.homeLoan === true,
-        status: "Active",
-        source: text(p.source, 40) || "Manual",
-        ownerId,
-        createdById: user.id,
-        budget: num(p.budget),
-        location: text(p.location, 100),
-        beds: num(p.beds, 30),
-        area: num(p.area, 1000000),
-        tags: text(p.tags, 400),
-        notes: text(p.notes, 4000),
-        consent: p.consent === true,
-        score: Math.max(0, Math.min(100, num(p.score, 100))),
-        color: COLORS[Math.floor(Math.random() * COLORS.length)],
-        demo: false,
-        lastContactAt: null,
+      const client = await withSheetLock("client:add", async () => {
+        const allClients = await listClients();
+        const duplicate = allClients.find(
+          (c) =>
+            (phone && c.phone === phone) ||
+            (email && c.email.toLowerCase() === email),
+        );
+        demand(
+          !duplicate,
+          "A master client already exists with that phone or email. Open their record instead.",
+        );
+
+        return createClient({
+          name,
+          phone,
+          email,
+          company: text(p.company, 120),
+          clientType: CLIENT_TYPES.includes(p.clientType as never)
+            ? (p.clientType as string)
+            : "Buyer",
+          vertical: text(p.vertical, 60) || "Real estate",
+          homeLoan: p.homeLoan === true,
+          status: "Active",
+          source: text(p.source, 40) || "Manual",
+          ownerId,
+          createdById: user.id,
+          budget: num(p.budget),
+          location: text(p.location, 100),
+          beds: num(p.beds, 30),
+          area: num(p.area, 1000000),
+          tags: text(p.tags, 400),
+          notes: text(p.notes, 4000),
+          consent: p.consent === true,
+          score: Math.max(0, Math.min(100, num(p.score, 100))),
+          color: COLORS[Math.floor(Math.random() * COLORS.length)],
+          demo: false,
+          lastContactAt: null,
+        });
       });
 
       if (phone || email) {
@@ -1209,6 +1220,12 @@ export async function POST(req: NextRequest) {
       id = lead.id;
       message = "A new enquiry was opened for this client";
     } else if (action === "permissions.save") {
+      if (!admin) {
+        return NextResponse.json(
+          { error: "Only Admins can modify role permissions." },
+          { status: 403 },
+        );
+      }
       allow("manageAccess", "Manage access");
       const matrix =
         p.matrix && typeof p.matrix === "object"

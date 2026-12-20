@@ -558,8 +558,8 @@ export function rowToClient(r: Record<string, string>, idx = 0): ClientRow {
     createdById: intOrNull(r.created_by_id),
     budget: numVal(r.budget, 0),
     location: r.location || "",
-    beds: numVal(r.bedrooms ?? r.beds, 0),
-    area: numVal(r.area_sqft ?? r.area, 0),
+    beds: numVal(r.bedrooms || r.beds, 0),
+    area: numVal(r.area_sqft || r.area, 0),
     tags: r.tags || "",
     notes: r.notes || "",
     consent: boolVal(r.consent, false),
@@ -675,9 +675,9 @@ export function rowToProperty(r: Record<string, string>, idx = 0): PropertyRow {
     type,
     category: r.category || categoryOf(type) || "Residential",
     price: numVal(r.price, 0),
-    beds: numVal(r.bedrooms ?? r.beds, 0),
+    beds: numVal(r.bedrooms || r.beds, 0),
     baths: numVal(r.baths, 2),
-    area: numVal(r.area_sqft ?? r.area, 0),
+    area: numVal(r.area_sqft || r.area, 0),
     image: r.image || "/images/cedar.jpg",
     available,
     description: r.description || "",
@@ -830,8 +830,8 @@ export function rowToQuotation(
 ): { quotation: QuotationRow; items: QuotationItemRow[] } {
   const id = numVal(r.id, idx + 1);
   const created = isoVal(r.created_at);
-  const grandTotal = numVal(r.total_amount, 0);
-  const taxTotal = numVal(r.gst, 0);
+  const grandTotal = numVal(r.total_amount || r.grand_total, 0);
+  const taxTotal = numVal(r.gst || r.tax_total, 0);
   const subtotal = numVal(r.subtotal, Math.max(0, grandTotal - taxTotal));
   const quotation: QuotationRow = {
     id,
@@ -878,7 +878,7 @@ export function rowToInvoice(
 ): { invoice: InvoiceRow; items: InvoiceItemRow[] } {
   const id = numVal(r.id, idx + 1);
   const issueDate = isoVal(r.issued_at || r.issue_date);
-  const total = numVal(r.amount, 0);
+  const total = numVal(r.amount || r.total, 0);
   const taxTotal = numVal(r.tax_total, 0);
   const subtotal = numVal(r.subtotal, Math.max(0, total - taxTotal));
   const invoice: InvoiceRow = {
@@ -1017,7 +1017,7 @@ export function rowToLoanProfile(
     vertical: r.vertical || "Real estate",
     purpose: r.purpose || "Home purchase",
     employment: r.employment || "Salaried",
-    monthlyIncome: numVal(r.income ?? r.monthly_income, 0),
+    monthlyIncome: numVal(r.income || r.monthly_income, 0),
     coApplicantIncome: numVal(r.co_applicant_income, 0),
     existingEmi: numVal(r.existing_emi, 0),
     creditScore: numVal(r.credit_score, 0),
@@ -3597,18 +3597,26 @@ function formatInvoicePattern(cfg: InvoiceSettingsRow, at: Date, seq: number): s
     .join(cfg.separator);
 }
 
+const taskCodeWatermark = new Map<string, number>();
+const dealCodeWatermark = new Map<string, number>();
+const sequenceNumberWatermark = new Map<string, number>();
+const invoiceNumberWatermark = new Map<string, number>();
+
 export async function allocateNextInvoiceNumber(at = new Date()): Promise<string> {
   return withSheetLock("seq:invoice", async () => {
     const cfg = await getInvoiceSettingsFromSheet();
     const { invoices } = await listInvoices();
     const used = new Set(invoices.map((i) => i.number));
-    let seq = cfg.nextNumber;
+    const wmKey = `${cfg.prefix}:${cfg.separator}:${cfg.yearFormat}:${at.getFullYear()}`;
+    const watermark = invoiceNumberWatermark.get(wmKey) ?? 0;
+    let seq = Math.max(cfg.nextNumber, watermark + 1);
     let candidate = formatInvoicePattern(cfg, at, seq);
     for (let i = 0; i < 200; i++) {
       if (!used.has(candidate)) break;
       seq += 1;
       candidate = formatInvoicePattern(cfg, at, seq);
     }
+    invoiceNumberWatermark.set(wmKey, seq);
     await saveInvoiceSettingsToSheet({ nextNumber: seq + 1 });
     return candidate;
   });
@@ -3628,13 +3636,16 @@ export async function allocateNextSequenceNumber(
       .filter((n) => n.startsWith(prefix))
       .map((n) => Number(n.slice(prefix.length)))
       .filter((n) => Number.isFinite(n));
-    let seq = matching.length ? Math.max(...matching) + 1 : 1;
+    const wmKey = `${kind}:${prefix}`;
+    const watermark = sequenceNumberWatermark.get(wmKey) ?? 0;
+    let seq = Math.max(matching.length ? Math.max(...matching) : 0, watermark) + 1;
     const used = new Set(existing);
     let candidate = `${prefix}${String(seq).padStart(4, "0")}`;
     while (used.has(candidate)) {
       seq += 1;
       candidate = `${prefix}${String(seq).padStart(4, "0")}`;
     }
+    sequenceNumberWatermark.set(wmKey, seq);
     return candidate;
   });
 }
@@ -3645,12 +3656,20 @@ export async function allocateNextTaskCode(at = new Date()): Promise<string> {
     const prefix = `TASK-${year}-`;
     const tasks = await listTasks();
     const used = new Set(tasks.map((t) => t.code));
-    let seq = tasks.length + 1;
+    const maxInSheet = tasks
+      .filter((t) => t.code.startsWith(prefix))
+      .reduce((max, t) => {
+        const n = Number(t.code.slice(prefix.length));
+        return Number.isFinite(n) && n > max ? n : max;
+      }, 0);
+    const watermark = taskCodeWatermark.get(prefix) ?? 0;
+    let seq = Math.max(maxInSheet, tasks.length, watermark) + 1;
     let code = `${prefix}${String(seq).padStart(4, "0")}`;
     while (used.has(code)) {
       seq += 1;
       code = `${prefix}${String(seq).padStart(4, "0")}`;
     }
+    taskCodeWatermark.set(prefix, seq);
     return code;
   });
 }
@@ -3661,12 +3680,20 @@ export async function allocateNextDealCode(at = new Date()): Promise<string> {
     const prefix = `DEAL-${year}-`;
     const deals = await listDealTasks();
     const used = new Set(deals.map((d) => d.code));
-    let seq = deals.length + 1;
+    const maxInSheet = deals
+      .filter((d) => d.code.startsWith(prefix))
+      .reduce((max, d) => {
+        const n = Number(d.code.slice(prefix.length));
+        return Number.isFinite(n) && n > max ? n : max;
+      }, 0);
+    const watermark = dealCodeWatermark.get(prefix) ?? 0;
+    let seq = Math.max(maxInSheet, deals.length, watermark) + 1;
     let code = `${prefix}${String(seq).padStart(4, "0")}`;
     while (used.has(code)) {
       seq += 1;
       code = `${prefix}${String(seq).padStart(4, "0")}`;
     }
+    dealCodeWatermark.set(prefix, seq);
     return code;
   });
 }

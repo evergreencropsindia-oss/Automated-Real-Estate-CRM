@@ -104,12 +104,17 @@ export async function loadWorkspaceFromSheets(
   const team = (rawMembers.length > 0 ? rawMembers : [fallbackMember]).map(
     maskMember,
   );
-  const currentMember =
-    (viewerId !== undefined && viewerId !== null
-      ? team.find((m) => m.id === viewerId)
-      : undefined) ||
-    team.find((m) => m.role === "Admin" && m.active) ||
-    team[0];
+  let currentMember: (typeof team)[number];
+  if (viewerId !== undefined && viewerId !== null) {
+    const found = team.find((m) => m.id === viewerId);
+    if (!found || !found.active) {
+      throw new Error("Unauthorized viewer");
+    }
+    currentMember = found;
+  } else {
+    currentMember =
+      team.find((m) => m.role === "Admin" && m.active) || team[0];
+  }
 
   const settingsMap = parseSettingsMap(raw.Settings ?? []);
   const workspaceSettings = configured

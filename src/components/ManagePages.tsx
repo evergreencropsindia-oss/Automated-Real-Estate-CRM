@@ -414,7 +414,7 @@ function UserEditor({ id, onClose }: { id?: number; onClose: () => void }) {
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal wide" role="dialog" aria-modal="true" aria-label={m ? `Edit ${m.name}` : "Add user"}>
         <div className="modal-heading"><div><h2>{m ? `Edit ${m.name}` : "Add a user"}</h2><p>{m ? "Update profile, role, target or reset the sign-in password." : "Create a workspace user with a role and an optional sign-in password."}</p></div><button className="icon-btn" aria-label="Close dialog" onClick={onClose}>×</button></div>
-        <form onSubmit={async (e) => { e.preventDefault(); setError(""); const v = Object.fromEntries(new FormData(e.currentTarget)); const r = await act(m ? "member.edit" : "member.add", { ...v, id: m?.id, active: v.active === "on", monthlyTarget: Math.round(Number(v.monthlyTarget || 0) * 100000) }); if (r.ok) onClose(); else setError(r.message || "Could not save the user."); }}>
+        <form onSubmit={async (e) => { e.preventDefault(); setError(""); const v = Object.fromEntries(new FormData(e.currentTarget)); const r = await act(m ? "member.edit" : "member.add", { ...v, id: m?.id, active: self && m ? m.active : v.active === "on", role: self && m ? m.role : String(v.role || "Staff"), monthlyTarget: Math.round(Number(v.monthlyTarget || 0) * 100000) }); if (r.ok) onClose(); else setError(r.message || "Could not save the user."); }}>
           <div className="modal-body form-body"><fieldset disabled={busy}>
             <div className="form-grid">
               <label className="field">Full name<input name="name" required maxLength={120} defaultValue={m?.name} /></label>

@@ -60,6 +60,7 @@ import {
   upsertIntegration,
   upsertPartnerProfile,
 } from "@/lib/sheets-store";
+import { withSheetLock } from "@/lib/sheets-db";
 import { nextTaskCode } from "@/lib/task-code";
 import { loadWorkspace } from "@/lib/workspace";
 import { NextRequest } from "next/server";
@@ -636,22 +637,24 @@ export async function POST(req: NextRequest) {
       const dueAt = clean(p.dueAt, 40)
         ? new Date(clean(p.dueAt, 40)).toISOString()
         : null;
-      const code = await nextTaskCode();
-      const task = await createTask({
-        code,
-        title,
-        category: p.category,
-        priority: ["High", "Normal", "Low"].includes(p.priority)
-          ? p.priority
-          : "Normal",
-        status: "Pending",
-        assigneeId,
-        clientId,
-        relatedType: "Manual",
-        dueAt,
-        note: clean(p.note, 2000),
-        completedAt: null,
-        createdById: ctx.user.id,
+      const task = await withSheetLock("op:task.create", async () => {
+        const code = await nextTaskCode();
+        return createTask({
+          code,
+          title,
+          category: p.category,
+          priority: ["High", "Normal", "Low"].includes(p.priority)
+            ? p.priority
+            : "Normal",
+          status: "Pending",
+          assigneeId,
+          clientId,
+          relatedType: "Manual",
+          dueAt,
+          note: clean(p.note, 2000),
+          completedAt: null,
+          createdById: ctx.user.id,
+        });
       });
       id = task.id;
       await log("Task created", `${title} assigned to ${assignee.name}.`);

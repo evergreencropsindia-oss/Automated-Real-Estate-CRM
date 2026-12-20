@@ -192,11 +192,19 @@ export async function financeContext(req: NextRequest) {
 
 export function guardOrigin(req: NextRequest) {
   const origin = req.headers.get("origin");
+  if (!origin) return;
+  let host = "";
+  try {
+    host = new URL(origin).host;
+  } catch {
+    host = "";
+  }
+  const allowedHosts = [
+    req.headers.get("host"),
+    req.headers.get("x-forwarded-host"),
+  ].filter((h): h is string => !!h);
   requireCondition(
-    !origin ||
-      [req.headers.get("host"), req.headers.get("x-forwarded-host")].includes(
-        new URL(origin).host,
-      ),
+    !!host && allowedHosts.includes(host),
     "Invalid request origin.",
     403,
   );

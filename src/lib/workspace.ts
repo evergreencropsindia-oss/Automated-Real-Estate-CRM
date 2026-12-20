@@ -22,27 +22,17 @@ export async function loadWorkspace(memberId?: number): Promise<Workspace> {
 
 export async function getMember(memberId?: number): Promise<MemberRow> {
   const team = await listMembersRaw();
-  const found =
-    (memberId !== undefined ? team.find((m) => m.id === memberId) : undefined) ||
-    team[0];
-  if (found) return found;
-  return {
-    id: 1,
-    name: "Shahid",
-    username: "Shahid",
-    email: "shahid@estateflow.local",
-    role: "Admin",
-    color: "sage",
-    title: "Workspace administrator",
-    phone: "",
-    serviceAreas: "",
-    active: true,
-    monthlyTarget: 0,
-    personalWhatsapp: "",
-    worksheetOptIn: false,
-    passwordHash: "",
-    createdAt: new Date().toISOString(),
-  };
+  if (memberId !== undefined && memberId !== null) {
+    const found = team.find((m) => m.id === memberId);
+    if (!found) {
+      throw new Error("Member not found");
+    }
+    return found;
+  }
+  if (!team[0]) {
+    throw new Error("Member not found");
+  }
+  return team[0];
 }
 
 export async function eligibleLeads(): Promise<LeadRow[]> {

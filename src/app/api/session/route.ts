@@ -9,14 +9,18 @@ import { NextRequest, NextResponse } from "next/server";
 
 const attempts = new Map<string, { n: number; until: number }>();
 
-function sameOrigin(req: NextRequest) {
+function sameOrigin(req: NextRequest): boolean {
   const origin = req.headers.get("origin");
-  return (
-    !origin ||
-    [req.headers.get("host"), req.headers.get("x-forwarded-host")].includes(
-      new URL(origin).host,
-    )
-  );
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host;
+    return [
+      req.headers.get("host"),
+      req.headers.get("x-forwarded-host"),
+    ].includes(originHost);
+  } catch {
+    return false;
+  }
 }
 
 export async function POST(req: NextRequest) {

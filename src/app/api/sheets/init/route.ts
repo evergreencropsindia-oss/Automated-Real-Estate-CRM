@@ -1,7 +1,10 @@
 import { resolveViewer } from "@/lib/access";
 import { ensureSheetTabs, sheetsConfigured } from "@/lib/sheets-db";
-import { ensureAdminShahid, ensureDefaultSettings } from "@/lib/sheets-store";
-import { getMember } from "@/lib/workspace";
+import {
+  ensureAdminShahid,
+  ensureDefaultSettings,
+  findMemberById,
+} from "@/lib/sheets-store";
 import { NextRequest, NextResponse } from "next/server";
 
 export async function POST(req: NextRequest) {
@@ -12,8 +15,14 @@ export async function POST(req: NextRequest) {
       { status: 401 },
     );
   }
-  const user = await getMember(viewer);
-  if (!user || !user.active || user.role !== "Admin") {
+  const user = await findMemberById(viewer);
+  if (!user || !user.active) {
+    return NextResponse.json(
+      { error: "Authentication required." },
+      { status: 401 },
+    );
+  }
+  if (user.role !== "Admin") {
     return NextResponse.json(
       { error: "Administrator access required." },
       { status: 403 },
