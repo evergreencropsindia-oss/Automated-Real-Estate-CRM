@@ -41,11 +41,17 @@ import {
   updateLoanApplication,
   updateVaultDocument,
 } from "@/lib/sheets-store";
+import {
+  isSheetQuotaError,
+  SHEET_QUOTA_ERROR_MESSAGE,
+  withSheetRequestCache,
+} from "@/lib/sheets-db";
 import { loadWorkspace } from "@/lib/workspace";
 import { NextRequest } from "next/server";
 
 export async function POST(req: NextRequest) {
-  try {
+  return withSheetRequestCache(async () => {
+    try {
     guardOrigin(req);
     const ctx = await financeContext(req);
     const { action, payload: p = {} } = await req.json();
@@ -480,6 +486,13 @@ export async function POST(req: NextRequest) {
       data: await loadWorkspace(ctx.user.id),
     });
   } catch (error) {
+    if (isSheetQuotaError(error)) {
+      return Response.json(
+        { error: SHEET_QUOTA_ERROR_MESSAGE },
+        { status: 429 },
+      );
+    }
     return financeFailure(error);
   }
+  });
 }

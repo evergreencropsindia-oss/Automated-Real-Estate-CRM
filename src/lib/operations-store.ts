@@ -1,6 +1,8 @@
 import { sendWorksheetToMember } from "./member-whatsapp";
 import type { Permission } from "./permissions";
 import { fetchConfiguredFeed, upsertProjects } from "./rera";
+import type { UnitView } from "./units-model";
+import type { listReraImports } from "./rera-import-store";
 import {
   addAudit,
   ensureDefaultSettings,
@@ -28,7 +30,12 @@ import {
 } from "./sheets-store";
 import { buildWorksheet } from "./worksheet";
 
-export type OperationsData = Awaited<ReturnType<typeof loadOperations>>;
+export type LeadExtra = { nextFollowupAt: string; lostReason: string; unitId: number | null; bookingDate: string; closedAt: string };
+export type OperationsData = Awaited<ReturnType<typeof loadOperations>> & {
+  units: UnitView[];
+  reraImports: Awaited<ReturnType<typeof listReraImports>>;
+  leadExtras: Record<number, LeadExtra>;
+};
 
 export async function ensureOperations() {
   await ensureDefaultSettings();

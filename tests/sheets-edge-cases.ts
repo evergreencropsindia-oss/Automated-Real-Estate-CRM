@@ -1,19 +1,29 @@
 import assert from "node:assert/strict";
+import { google } from "googleapis";
 import { NextRequest } from "next/server";
 import { installMockGoogleSheets } from "./_mock-sheets";
 import {
+  appendRow,
+  batchGetRows,
   colToLetter,
+  deleteRowById,
   ensureSheetTabs,
+  getRows,
+  invalidateSheetCache,
   resetSheetMetadataCache,
+  SHEET_QUOTA_ERROR_MESSAGE,
+  withSheetRequestCache,
 } from "@/lib/sheets-db";
 import {
   allocateNextInvoiceNumber,
+  allocateNextSequenceNumber,
   deleteBlobChunks,
   readBlobPayload,
   splitBlobPayload,
   writeBlobChunks,
 } from "@/lib/sheets-store";
 import { loadWorkspaceFromSheets } from "@/lib/sheets-workspace";
+import { ensureWorkspace } from "@/lib/workspace";
 import { nextTaskCode } from "@/lib/task-code";
 import { POST as sessionPost } from "@/app/api/session/route";
 import { GET as workspaceGet, POST as workspacePost } from "@/app/api/workspace/route";
@@ -589,6 +599,420 @@ async function run() {
       ).status,
       403,
     );
+
+    // 6. Concurrent allocateNextInvoiceNumber + allocateNextSequenceNumber("invoice")
+    const fixedAt = new Date("2026-12-21T10:00:00.000Z");
+    const mixedInvoiceNums = await Promise.all([
+      ...Array.from({ length: 5 }, () => allocateNextInvoiceNumber(fixedAt)),
+      ...Array.from({ length: 5 }, () => allocateNextSequenceNumber("invoice", fixedAt)),
+    ]);
+    assert.equal(
+      new Set(mixedInvoiceNums).size,
+      10,
+      `Concurrent allocateNextInvoiceNumber + allocateNextSequenceNumber produced duplicates: ${mixedInvoiceNums.join(", ")}`,
+    );
+
+    // 7. Concurrent member.add with same username creates at most 1 user
+    const dupMemberRaces = await Promise.all(
+      [0, 1, 2].map((i) =>
+        callJson(workspacePost, "/api/workspace", shahidCookie, "member.add", {
+          name: `Concurrent Member ${i}`,
+          username: "dup.member.race",
+          role: "Staff",
+          password: "Password123",
+          active: true,
+        }),
+      ),
+    );
+    assert.equal(dupMemberRaces.filter((r) => r.status === 200).length, 1);
+    assert.equal(dupMemberRaces.filter((r) => r.status === 400).length, 2);
+    const raceMemberId = dupMemberRaces.find((r) => r.status === 200)!.body.id as number;
+    assert.equal(
+      mock.readTab("Members").filter((m) => m.username === "dup.member.race").length,
+      1,
+    );
+    assert.equal(
+      (await callJson(workspacePost, "/api/workspace", shahidCookie, "member.delete", { id: raceMemberId })).status,
+      200,
+    );
+
+    // 8. Demoting an inactive second Admin succeeds in member.edit & member.update; last active Admin still 400
+    const inactiveAdminAdd = await callJson(workspacePost, "/api/workspace", shahidCookie, "member.add", {
+      name: "Inactive Admin",
+      username: "inactive.admin",
+      role: "Admin",
+      password: "Password123",
+      active: false,
+    });
+    assert.equal(inactiveAdminAdd.status, 200);
+    const inactiveAdminId = inactiveAdminAdd.body.id as number;
+
+    const demoteViaEdit = await callJson(workspacePost, "/api/workspace", shahidCookie, "member.edit", {
+      id: inactiveAdminId,
+      name: "Inactive Admin",
+      username: "inactive.admin",
+      role: "Staff",
+      active: false,
+    });
+    assert.equal(demoteViaEdit.status, 200, "Demoting an inactive second Admin via member.edit must succeed");
+
+    const repromoteViaUpdate = await callJson(workspacePost, "/api/workspace", shahidCookie, "member.update", {
+      id: inactiveAdminId,
+      role: "Admin",
+    });
+    assert.equal(repromoteViaUpdate.status, 200);
+
+    const demoteViaUpdate = await callJson(workspacePost, "/api/workspace", shahidCookie, "member.update", {
+      id: inactiveAdminId,
+      role: "Staff",
+    });
+    assert.equal(demoteViaUpdate.status, 200, "Demoting an inactive second Admin via member.update must succeed");
+    await callJson(workspacePost, "/api/workspace", shahidCookie, "member.delete", { id: inactiveAdminId });
+
+    assert.equal(
+      (
+        await callJson(workspacePost, "/api/workspace", shahidCookie, "member.edit", {
+          id: shahidId,
+          name: "Shahid",
+          username: "Shahid",
+          role: "Staff",
+          active: true,
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await callJson(workspacePost, "/api/workspace", shahidCookie, "member.update", {
+          id: shahidId,
+          role: "Staff",
+        })
+      ).status,
+      400,
+    );
+
+    // 9. client.delete active Quotations/Invoices guard, safe cleanup, & orphaned invoice cleanup
+    const delClientRes = await callJson(workspacePost, "/api/workspace", shahidCookie, "client.add", {
+      name: "Delete Guard Client",
+      phone: "+919855500001",
+      email: "delguard@example.com",
+      budget: 14000000,
+      location: "Baner",
+      beds: 3,
+      area: 1700,
+      consent: true,
+    });
+    assert.equal(delClientRes.status, 200);
+    const delClientId = delClientRes.body.id as number;
+
+    const delQuoteRes = await callJson(operationsPost, "/api/operations", shahidCookie, "quotation.create", {
+      clientId: delClientId,
+      propertyId: propId,
+      state: "Maharashtra",
+      advisoryFeeBps: 100,
+      legalFee: 10000,
+      valuationFee: 5000,
+    });
+    assert.equal(delQuoteRes.status, 200);
+    const delQuoteId = delQuoteRes.body.id as number;
+
+    assert.equal(
+      (await callJson(workspacePost, "/api/workspace", shahidCookie, "client.delete", { id: delClientId })).status,
+      400,
+      "client.delete must reject when client has an active quotation",
+    );
+
+    assert.equal(
+      (
+        await callJson(operationsPost, "/api/operations", shahidCookie, "quotation.status", {
+          id: delQuoteId,
+          status: "Cancelled",
+        })
+      ).status,
+      200,
+    );
+
+    const delExpiredQuoteRes = await callJson(operationsPost, "/api/operations", shahidCookie, "quotation.create", {
+      clientId: delClientId,
+      propertyId: propId,
+      state: "Maharashtra",
+      advisoryFeeBps: 100,
+      legalFee: 5000,
+      valuationFee: 2500,
+    });
+    assert.equal(delExpiredQuoteRes.status, 200);
+    const delExpiredQuoteId = delExpiredQuoteRes.body.id as number;
+    assert.equal(
+      (
+        await callJson(operationsPost, "/api/operations", shahidCookie, "quotation.status", {
+          id: delExpiredQuoteId,
+          status: "Expired",
+        })
+      ).status,
+      200,
+    );
+
+    const delInvRes = await callJson(billingPost, "/api/billing", shahidCookie, "invoice.save", {
+      kind: "Client",
+      clientId: delClientId,
+      billToName: "Delete Guard Client",
+      lines: [{ description: "Advisory fee", quantity: 1, rate: 25000, gstBps: 1800 }],
+    });
+    assert.equal(delInvRes.status, 200);
+    const delInvId = delInvRes.body.id as number;
+
+    assert.equal(
+      (await callJson(workspacePost, "/api/workspace", shahidCookie, "client.delete", { id: delClientId })).status,
+      400,
+      "client.delete must reject when client has an active invoice",
+    );
+
+    assert.equal(
+      (await callJson(billingPost, "/api/billing", shahidCookie, "invoice.cancel", { id: delInvId })).status,
+      200,
+    );
+
+    const delTaskRes = await callJson(operationsPost, "/api/operations", shahidCookie, "task.create", {
+      title: "Client Cleanup Task",
+      category: "Follow-up",
+      priority: "Normal",
+      assigneeId: shahidId,
+      clientId: delClientId,
+    });
+    assert.equal(delTaskRes.status, 200);
+    const delTaskId = delTaskRes.body.id as number;
+
+    await appendRow("DealTasks", {
+      id: "9101",
+      code: "DEAL-9101",
+      lead_id: leadId,
+      client_id: delClientId,
+      property_id: propId,
+      assignee_id: shahidId,
+      title: "Orphanable Deal Task",
+      stage: "Negotiation",
+      status: "Open",
+      priority: "Normal",
+      due_at: new Date().toISOString(),
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+
+    const delClientSafeRes = await callJson(workspacePost, "/api/workspace", shahidCookie, "client.delete", {
+      id: delClientId,
+    });
+    assert.equal(delClientSafeRes.status, 200);
+
+    const wsAfterClientDel = await loadWorkspaceFromSheets();
+    assert(!wsAfterClientDel.clients.some((c) => c.id === delClientId));
+    assert(!wsAfterClientDel.operations.quotations.some((q) => q.id === delQuoteId));
+    assert(!wsAfterClientDel.operations.quotations.some((q) => q.id === delExpiredQuoteId));
+    assert(!wsAfterClientDel.operations.tasks.some((t) => t.id === delTaskId));
+    const clearedDealTask = wsAfterClientDel.operations.dealTasks.find((d) => d.id === 9101);
+    assert(clearedDealTask && clearedDealTask.clientId === null, "client.delete must clear DealTask clientId");
+    const orphanedCancelledInv = wsAfterClientDel.operations.invoices.find((i) => i.id === delInvId);
+    assert(
+      orphanedCancelledInv && orphanedCancelledInv.clientId === null,
+      "client.delete must preserve cancelled invoice with null clientId",
+    );
+
+    assert.equal(
+      (await callJson(billingPost, "/api/billing", shahidCookie, "invoice.delete", { id: delInvId })).status,
+      200,
+      "Admin invoice.delete must clean up orphaned cancelled invoice",
+    );
+
+    // Orphaned active invoice (clientId pointing to a deleted/missing client) can be cancelled & deleted
+    const orphanInvCreate = await callJson(billingPost, "/api/billing", shahidCookie, "invoice.save", {
+      kind: "Client",
+      clientId,
+      billToName: "Will Orphan",
+      lines: [{ description: "Retainer", quantity: 1, rate: 10000, gstBps: 1800 }],
+    });
+    assert.equal(orphanInvCreate.status, 200);
+    const orphanInvId = orphanInvCreate.body.id as number;
+    const invGrid = mock.tabs.get("Invoices")!;
+    const invIdIdx = invGrid.rows[0].indexOf("id");
+    const invClientIdx = invGrid.rows[0].indexOf("client_id");
+    const targetInvRow = invGrid.rows.slice(1).find((r) => r[invIdIdx] === String(orphanInvId))!;
+    targetInvRow[invClientIdx] = "999999";
+
+    assert.equal(
+      (await callJson(billingPost, "/api/billing", shahidCookie, "invoice.cancel", { id: orphanInvId })).status,
+      200,
+      "invoice.cancel must clean up orphaned invoice with missing clientId",
+    );
+    assert.equal(
+      (await callJson(billingPost, "/api/billing", shahidCookie, "invoice.delete", { id: orphanInvId })).status,
+      200,
+      "invoice.delete must clean up orphaned invoice with missing clientId",
+    );
+
+    // 10. withSheetRequestCache caching/invalidation & SheetQuotaError (429) sanitization
+    const sheetsClient = (
+      google.sheets as unknown as () => {
+        spreadsheets: {
+          values: {
+            get: (arg: { range: string }) => Promise<unknown>;
+            batchGet: (arg: { ranges: string[] }) => Promise<unknown>;
+            append: (arg: unknown) => Promise<unknown>;
+          };
+        };
+      }
+    )();
+    const origGet = sheetsClient.spreadsheets.values.get;
+    const origBatchGet = sheetsClient.spreadsheets.values.batchGet;
+    const origAppend = sheetsClient.spreadsheets.values.append;
+
+    let getCount = 0;
+    let batchGetRanges: string[][] = [];
+    sheetsClient.spreadsheets.values.get = async (arg) => {
+      getCount += 1;
+      return origGet(arg);
+    };
+    sheetsClient.spreadsheets.values.batchGet = async (arg) => {
+      batchGetRanges.push([...arg.ranges]);
+      return origBatchGet(arg);
+    };
+
+    try {
+      await withSheetRequestCache(async () => {
+        const g0 = getCount;
+        await getRows("Clients");
+        await getRows("Clients");
+        assert.equal(getCount - g0, 1, "withSheetRequestCache must cache repeated getRows within a request");
+
+        batchGetRanges = [];
+        await batchGetRows(["Clients", "Properties"]);
+        assert.deepEqual(batchGetRanges, [["Properties!A:ZZ"]]);
+
+        await batchGetRows(["Clients", "Properties"]);
+        assert.equal(batchGetRanges.length, 1, "batchGetRows must reuse cached tabs in request");
+
+        await appendRow("Clients", { id: "9001", name: "Cache Invalidated Client" });
+        await batchGetRows(["Clients", "Properties"]);
+        assert.deepEqual(
+          batchGetRanges,
+          [["Properties!A:ZZ"], ["Clients!A:ZZ"]],
+          "Write to Clients must invalidate only Clients cache",
+        );
+
+        invalidateSheetCache();
+        await batchGetRows(["Properties"]);
+        assert.equal(batchGetRanges.length, 3, "Global invalidateSheetCache must clear remaining cached tabs");
+      });
+      await deleteRowById("Clients", "9001");
+
+      const outsideBefore = getCount;
+      await getRows("Clients");
+      await getRows("Clients");
+      assert.equal(getCount - outsideBefore, 2, "Reads outside withSheetRequestCache must never cache across requests");
+
+      // Inject Google 429 quota error with project_number: leak attempt
+      const quotaErr = Object.assign(
+        new Error(
+          "Quota exceeded for quota metric 'Read requests' of service 'sheets.googleapis.com' for consumer 'project_number:555666777888'.",
+        ),
+        { code: 429, status: 429 },
+      );
+      sheetsClient.spreadsheets.values.get = async () => {
+        throw quotaErr;
+      };
+      sheetsClient.spreadsheets.values.batchGet = async () => {
+        throw quotaErr;
+      };
+
+      const quotaResponses = await Promise.all([
+        workspaceGet(makeReq("/api/workspace", { cookie: shahidCookie })),
+        workspacePost(
+          makeReq("/api/workspace", {
+            method: "POST",
+            cookie: shahidCookie,
+            body: { action: "client.add", payload: { name: "Quota Test" } },
+          }),
+        ),
+        billingPost(
+          makeReq("/api/billing", {
+            method: "POST",
+            cookie: shahidCookie,
+            body: { action: "invoice.save", payload: {} },
+          }),
+        ),
+        operationsPost(
+          makeReq("/api/operations", {
+            method: "POST",
+            cookie: shahidCookie,
+            body: { action: "task.create", payload: {} },
+          }),
+        ),
+        financePost(
+          makeReq("/api/finance", {
+            method: "POST",
+            cookie: shahidCookie,
+            body: { action: "lender.toggle", payload: { id: 1, active: true } },
+          }),
+        ),
+      ]);
+      for (const res of quotaResponses) {
+        assert.equal(res.status, 429);
+        const body = (await res.json()) as { error?: string };
+        assert.equal(body.error, SHEET_QUOTA_ERROR_MESSAGE);
+        assert(!JSON.stringify(body).includes("project_number:"));
+      }
+
+      // Non-429 upstream error containing project_number: must be sanitized on workspacePost
+      sheetsClient.spreadsheets.values.get = origGet;
+      sheetsClient.spreadsheets.values.batchGet = origBatchGet;
+      sheetsClient.spreadsheets.values.append = async () => {
+        throw new Error("Upstream failure for project_number:111222333444");
+      };
+      const nonQuotaLeakRes = await workspacePost(
+        makeReq("/api/workspace", {
+          method: "POST",
+          cookie: shahidCookie,
+          body: { action: "client.add", payload: { name: "Sanitize Error Client" } },
+        }),
+      );
+      assert.equal(nonQuotaLeakRes.status, 400);
+      const nonQuotaBody = (await nonQuotaLeakRes.json()) as { error?: string };
+      assert(!JSON.stringify(nonQuotaBody).includes("project_number:"));
+    } finally {
+      sheetsClient.spreadsheets.values.get = origGet;
+      sheetsClient.spreadsheets.values.batchGet = origBatchGet;
+      sheetsClient.spreadsheets.values.append = origAppend;
+    }
+
+    // 11. ensureSheetTabs() before ensureWorkspace() & transient bootstrap error recovery
+    mock.reset();
+    await ensureSheetTabs();
+    await ensureWorkspace();
+    assert(
+      mock.readTab("Members").some((m) => m.username === "Shahid" && m.role === "Admin" && m.active === "true"),
+      "ensureWorkspace must still initialize Shahid when ensureSheetTabs ran first",
+    );
+    assert(mock.readTab("Settings").length > 0, "ensureWorkspace must initialize default settings");
+
+    mock.reset();
+    let failMembersOnce = true;
+    sheetsClient.spreadsheets.values.get = async (arg) => {
+      if (failMembersOnce && arg.range.startsWith("Members!")) {
+        failMembersOnce = false;
+        throw new Error("Transient bootstrap failure");
+      }
+      return origGet(arg);
+    };
+    try {
+      await assert.rejects(() => ensureWorkspace(), /Transient bootstrap failure/);
+      assert.equal(mock.readTab("Members").length, 0);
+    } finally {
+      sheetsClient.spreadsheets.values.get = origGet;
+    }
+    await ensureWorkspace();
+    assert(
+      mock.readTab("Members").some((m) => m.username === "Shahid" && m.role === "Admin" && m.active === "true"),
+      "Subsequent ensureWorkspace after transient failure must complete bootstrap",
+    );
+    assert(mock.readTab("Settings").length > 0);
 
     console.log("PASS: All edge-case regression checks passed!");
   } finally {

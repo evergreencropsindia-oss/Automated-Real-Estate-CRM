@@ -418,7 +418,7 @@ function UserEditor({ id, onClose }: { id?: number; onClose: () => void }) {
           <div className="modal-body form-body"><fieldset disabled={busy}>
             <div className="form-grid">
               <label className="field">Full name<input name="name" required maxLength={120} defaultValue={m?.name} /></label>
-              <label className="field">Username <em>*</em>{m && m.passwordHash === "set" && <small>Used to sign in.</small>}<input name="username" required minLength={3} maxLength={50} pattern="[a-zA-Z0-9._-]+" title="3–50 characters: letters, numbers, dots, underscores, or hyphens" defaultValue={m?.username || ""} placeholder="e.g. rahul.sharma" /></label>
+              <label className="field">Username <em>*</em>{m && m.passwordHash === "set" && <small>Used to sign in.</small>}<input name="username" required minLength={3} maxLength={50} pattern="[a-zA-Z0-9._\-]+" title="3–50 characters: letters, numbers, dots, underscores, or hyphens" defaultValue={m?.username || ""} placeholder="e.g. rahul.sharma" /></label>
               <label className="field">Email <small>Optional</small><input name="email" type="email" maxLength={250} defaultValue={m?.email} placeholder="user@company.com" /></label>
               <label className="field">Role<select name="role" defaultValue={m?.role || "Staff"} disabled={self}>{["Staff", "Channel Partner", ...(data.permissions.manageAccess || m?.role === "Admin" ? ["Admin"] : [])].map((r) => <option key={r}>{r}</option>)}</select></label>
               <label className="field">Job title<input name="title" maxLength={80} defaultValue={m?.title || "Property advisor"} /></label>

@@ -1,5 +1,9 @@
 import type { Workspace } from "./model";
-import { ensureSheetTabs, sheetsConfigured } from "./sheets-db";
+import {
+  ensureSheetTabs,
+  getSheetMetadataGeneration,
+  sheetsConfigured,
+} from "./sheets-db";
 import {
   ensureAdminShahid,
   ensureDefaultSettings,
@@ -11,15 +15,30 @@ import {
 import { loadWorkspaceFromSheets } from "./sheets-workspace";
 
 let workspaceEnsureInFlight: Promise<void> | null = null;
+let workspaceBootstrapped = false;
+let bootstrappedKey = "";
+
+function currentBootstrapKey(): string {
+  return `${process.env.GOOGLE_SPREADSHEET_ID ?? ""}::${getSheetMetadataGeneration()}`;
+}
 
 export async function ensureWorkspace(): Promise<void> {
   if (!sheetsConfigured()) return;
+  const initialKey = currentBootstrapKey();
+  if (workspaceBootstrapped && bootstrappedKey === initialKey) {
+    return;
+  }
   if (workspaceEnsureInFlight) return workspaceEnsureInFlight;
 
   workspaceEnsureInFlight = (async () => {
-    const { alreadyEnsured } = await ensureSheetTabs();
-    if (!alreadyEnsured) {
-      await Promise.all([ensureAdminShahid(), ensureDefaultSettings()]);
+    await ensureSheetTabs();
+    const postTabsKey = currentBootstrapKey();
+    await Promise.all([ensureAdminShahid(), ensureDefaultSettings()]);
+    if (currentBootstrapKey() === postTabsKey) {
+      workspaceBootstrapped = true;
+      bootstrappedKey = postTabsKey;
+    } else {
+      workspaceBootstrapped = false;
     }
   })().finally(() => {
     workspaceEnsureInFlight = null;

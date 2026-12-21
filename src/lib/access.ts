@@ -1,6 +1,11 @@
 import { createHmac, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import { sheetsConfigured } from "./sheets-db";
+import {
+  isSheetQuotaError,
+  SHEET_QUOTA_ERROR_MESSAGE,
+  SheetQuotaError,
+  sheetsConfigured,
+} from "./sheets-db";
 import {
   createMember,
   ensureAdminShahid,
@@ -145,7 +150,17 @@ export async function resolveViewer(jar: CookieReader): Promise<number | null> {
       a.email === norm ||
       (a.username && a.username.toLowerCase() === norm),
   );
-  const member = await findMemberByLogin(ident);
+  let member: Awaited<ReturnType<typeof findMemberByLogin>>;
+  try {
+    member = await findMemberByLogin(ident);
+  } catch (err) {
+    if (isSheetQuotaError(err)) {
+      throw err instanceof SheetQuotaError
+        ? err
+        : new SheetQuotaError(SHEET_QUOTA_ERROR_MESSAGE);
+    }
+    throw err;
+  }
   if (!member || !member.active) return null;
   if (account) return member.role === account.role ? member.id : null;
   return member.passwordHash ? member.id : null;

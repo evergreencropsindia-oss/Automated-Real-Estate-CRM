@@ -16,6 +16,8 @@ import {
   TASK_STATUSES,
   VERTICALS,
 } from "@/lib/operations-model";
+import { bulkCreateUnits, createUnit, deleteUnit, moveUnit, refreshLeadFollowup, scheduleLeadFollowup, setCommissionStatus, updateUnitDetails } from "@/lib/deal-store";
+import { finishReraImport, importReraChunk, MAX_CHUNK_ROWS } from "@/lib/rera-import-store";
 import { dispatchDailyWorksheet } from "@/lib/operations-store";
 import { buildQuotation } from "@/lib/quotation";
 import { fetchConfiguredFeed, sampleProjects, upsertProjects } from "@/lib/rera";
@@ -60,13 +62,29 @@ import {
   upsertIntegration,
   upsertPartnerProfile,
 } from "@/lib/sheets-store";
-import { withSheetLock } from "@/lib/sheets-db";
+import {
+  getRows,
+  invalidateSheetCache,
+  updateRowById,
+  isSheetQuotaError,
+  SHEET_QUOTA_ERROR_MESSAGE,
+  withSheetLock,
+  withSheetRequestCache,
+} from "@/lib/sheets-db";
 import { nextTaskCode } from "@/lib/task-code";
 import { loadWorkspace } from "@/lib/workspace";
 import { NextRequest } from "next/server";
 
+/** Keep Leads.next_followup_at in step when a lead-linked task changes. */
+async function refreshFollowupForTask(taskId: number) {
+  const row = (await getRows("Tasks")).find((t) => Number(t.id) === taskId);
+  const leadId = row && row.related_type === "lead" ? Number(row.related_id) : 0;
+  if (leadId) await refreshLeadFollowup(leadId);
+}
+
 export async function POST(req: NextRequest) {
-  try {
+  return withSheetRequestCache(async () => {
+    try {
     guardOrigin(req);
     const ctx = await financeContext(req);
     const { action, payload: p = {} } = await req.json();
@@ -264,6 +282,12 @@ export async function POST(req: NextRequest) {
         "Developer agreement saved",
         `${developer.name} · ${developerProject || "all projects"} · ${(rateBps / 100).toFixed(2)}% of ${values.basis.toLowerCase()} · ${values.payoutTrigger}.`,
       );
+      await updateRowById("CommissionAgreements", String(id), {
+        agreement_ref: clean(p.agreementRef, 80),
+        renewal_notice_days: p.renewalNoticeDays === undefined || p.renewalNoticeDays === "" ? 30 : numberInput(p.renewalNoticeDays, "Renewal notice", 0, 365),
+        exclusive: p.exclusive === true ? "true" : "false",
+        document_url: /^https:\/\//.test(clean(p.documentUrl, 300)) ? clean(p.documentUrl, 300) : "",
+      });
       message = "Agreement terms saved";
     } else if (action === "agreement.status") {
       ctx.allow("manageCommission");
@@ -638,6 +662,7 @@ export async function POST(req: NextRequest) {
         ? new Date(clean(p.dueAt, 40)).toISOString()
         : null;
       const task = await withSheetLock("op:task.create", async () => {
+        invalidateSheetCache("Tasks");
         const code = await nextTaskCode();
         return createTask({
           code,
@@ -679,6 +704,7 @@ export async function POST(req: NextRequest) {
         completedAt:
           p.status === "Completed" ? new Date().toISOString() : null,
       });
+      if (task.relatedType === "lead" || task.relatedType === "Manual") await refreshFollowupForTask(task.id);
       message = `Task ${p.status.toLowerCase()}`;
     } else if (action === "task.snooze") {
       ctx.allow("manageTasks");
@@ -697,6 +723,7 @@ export async function POST(req: NextRequest) {
         "Choose a future date.",
       );
       await updateTask(task.id, { dueAt: date.toISOString() });
+      await refreshFollowupForTask(task.id);
       message = "Task due date updated";
     } else if (action === "task.delete") {
       ctx.allow("manageTasks");
@@ -818,6 +845,76 @@ export async function POST(req: NextRequest) {
       );
       message = `${created} ${location} projects added to the lead inbox`;
       id = created;
+    } else if (action === "rera.import") {
+      ctx.allow("manageRera");
+      requireCondition(Array.isArray(p.rows), "No rows supplied.");
+      requireCondition(p.rows.length <= MAX_CHUNK_ROWS, `Send at most ${MAX_CHUNK_ROWS} rows per request.`);
+      const batchId = clean(p.batchId, 60);
+      requireCondition(/^[A-Za-z0-9_-]{6,60}$/.test(batchId), "Missing import batch id.");
+      const area = clean(p.area, 80);
+      const pincode = clean(p.pincode, 6);
+      requireCondition(!pincode || /^[1-9]\d{5}$/.test(pincode), "Pincode must be 6 digits.");
+      const rows = p.rows.map((r: unknown) => {
+        const out: Record<string, string> = {};
+        if (r && typeof r === "object") for (const [k, v] of Object.entries(r as Record<string, unknown>)) out[k] = String(v ?? "").slice(0, 300);
+        return out;
+      });
+      const summary = await importReraChunk({ batchId, fileName: clean(p.fileName, 120) || "upload", userId: ctx.user.id, startRow: Math.max(1, Number(p.startRow) || 1), rows, filter: { area, pincode } });
+      if (p.final === true) {
+        await finishReraImport(batchId, summary.failed ? "Completed with errors" : "Completed");
+        await log("MahaRERA file imported", `${clean(p.fileName, 120)}: last chunk ${summary.inserted} new, ${summary.merged} merged, ${summary.failed} failed.`);
+      }
+      return Response.json({ ok: true, summary, message: `${summary.inserted} new, ${summary.merged} merged, ${summary.failed} failed`, data: await loadWorkspace(ctx.user.id) });
+    } else if (action === "rera.import.abort") {
+      ctx.allow("manageRera");
+      await finishReraImport(clean(p.batchId, 60), "Aborted");
+      message = "Import stopped";
+    } else if (action === "unit.create") {
+      ctx.allow("manageInventory");
+      const u = await createUnit({ propertyId: numberInput(p.propertyId, "Project", 1), unitNo: clean(p.unitNo, 40), tower: clean(p.tower, 40), floor: clean(p.floor, 20), config: clean(p.config, 40), carpetSqft: p.carpetSqft ? numberInput(p.carpetSqft, "Carpet area", 0, 100000) : 0, listPrice: p.listPrice ? numberInput(p.listPrice, "Price", 0, 10_000_000_000) : 0, notes: clean(p.notes, 500) });
+      id = u.id;
+      await log("Unit added", `Unit ${u.unitNo} added.`);
+      message = `Unit ${u.unitNo} added`;
+    } else if (action === "unit.bulk") {
+      ctx.allow("manageInventory");
+      requireCondition(Array.isArray(p.units) && p.units.length > 0, "Add at least one unit.");
+      const res = await bulkCreateUnits(numberInput(p.propertyId, "Project", 1), p.units.map((x: Record<string, unknown>) => ({ unitNo: clean(x.unitNo, 40), tower: clean(x.tower, 40), floor: clean(x.floor, 20), config: clean(x.config, 40), listPrice: Number(String(x.listPrice ?? "").replace(/,/g, "")) || 0 })));
+      await log("Units imported", `${res.created} created, ${res.failed} failed.`);
+      return Response.json({ ok: true, bulk: res, message: `${res.created} units added, ${res.failed} skipped`, data: await loadWorkspace(ctx.user.id) });
+    } else if (action === "unit.update") {
+      ctx.allow("manageInventory");
+      const u = await updateUnitDetails(numberInput(p.id, "Unit", 1), { unitNo: p.unitNo === undefined ? undefined : clean(p.unitNo, 40), tower: p.tower === undefined ? undefined : clean(p.tower, 40), floor: p.floor === undefined ? undefined : clean(p.floor, 20), config: p.config === undefined ? undefined : clean(p.config, 40), notes: p.notes === undefined ? undefined : clean(p.notes, 500), listPrice: p.listPrice === undefined ? undefined : numberInput(p.listPrice, "Price", 0, 10_000_000_000), carpetSqft: p.carpetSqft === undefined ? undefined : numberInput(p.carpetSqft, "Carpet area", 0, 100000) });
+      id = u.id;
+      message = "Unit updated";
+    } else if (action === "unit.move") {
+      ctx.allow("manageInventory");
+      requireCondition(["Available", "Booked", "Sold"].includes(p.to), "Choose a unit status.");
+      if (p.to === "Booked" && p.buyerLeadId) { const lead = (await loadWorkspace(ctx.user.id)).leads.find((l) => l.id === Number(p.buyerLeadId)); requireCondition(lead, "That buyer lead is outside your scope.", 403); }
+      const u = await moveUnit(numberInput(p.id, "Unit", 1), { to: p.to, buyerLeadId: p.buyerLeadId ? numberInput(p.buyerLeadId, "Buyer", 1) : null, agreementValue: p.agreementValue ? numberInput(p.agreementValue, "Agreement value", 1, 10_000_000_000) : undefined, reason: clean(p.reason, 300), actorId: ctx.user.id, canReverseSold: !!ctx.p.manageCommission });
+      id = u.id;
+      await log("Unit status changed", `Unit ${u.unitNo} → ${u.status}.`);
+      message = `Unit ${u.unitNo} is now ${u.status}`;
+    } else if (action === "unit.delete") {
+      ctx.allow("manageInventory");
+      await deleteUnit(numberInput(p.id, "Unit", 1));
+      message = "Unit deleted";
+    } else if (action === "unit.commission") {
+      ctx.allow("manageCommission");
+      const u = await setCommissionStatus(numberInput(p.id, "Unit", 1), clean(p.status, 20));
+      id = u.id;
+      await log("Unit commission updated", `Unit ${u.unitNo} → ${u.commissionStatus}.`);
+      message = `Commission marked ${u.commissionStatus}`;
+    } else if (action === "followup.schedule") {
+      ctx.allow("manageTasks");
+      const leadId = numberInput(p.leadId, "Lead", 1);
+      const lead = (await loadWorkspace(ctx.user.id)).leads.find((l) => l.id === leadId);
+      requireCondition(lead, "Lead not found or outside your scope.", 404);
+      const assigneeId = p.assigneeId ? numberInput(p.assigneeId, "Assignee", 1) : ctx.user.id;
+      const assignee = await findMemberById(assigneeId);
+      requireCondition(assignee && assignee.active, "Choose an active assignee.");
+      const t = await scheduleLeadFollowup({ leadId, clientId: lead.clientId, dueAt: clean(p.dueAt, 40), note: clean(p.note, 1000), assigneeId, actorId: ctx.user.id, title: clean(p.title, 180) || `Follow up with ${lead.name}` });
+      id = t.id;
+      message = "Follow-up scheduled";
     } else {
       throw new Error("Unknown operations action");
     }
@@ -829,6 +926,13 @@ export async function POST(req: NextRequest) {
       data: await loadWorkspace(ctx.user.id),
     });
   } catch (error) {
+    if (isSheetQuotaError(error)) {
+      return Response.json(
+        { error: SHEET_QUOTA_ERROR_MESSAGE },
+        { status: 429 },
+      );
+    }
     return financeFailure(error);
   }
+  });
 }

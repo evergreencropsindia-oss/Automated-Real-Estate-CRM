@@ -52,11 +52,21 @@ export type Workspace = {
 };
 export const STAGES = [
   "New",
+  "Contacted",
   "Interested",
   "Site visit",
+  "Negotiation",
+  "Booked",
+  "Agreement",
+  "Registration",
   "Deal closed",
   "Cancelled",
 ] as const;
+/** Display names. Stored values stay stable so existing sheet data keeps working. */
+export const STAGE_LABEL: Record<string, string> = { "Site visit": "First visit", Cancelled: "Lost / cancelled" };
+export const stageLabel = (stage: string) => STAGE_LABEL[stage] || stage;
+/** Win probability per open stage, used by dashboards and forecasts. */
+export const STAGE_PROBABILITY: Record<string, number> = { New: 5, Contacted: 10, Interested: 25, "Site visit": 40, Negotiation: 60, Booked: 80, Agreement: 90, Registration: 95, "Deal closed": 100 };
 /** Stages that represent a live opportunity. */
 export const OPEN_STAGES = STAGES.filter((s) => s !== "Cancelled" && s !== "Deal closed");
 export const STAGE_EXIT = ["Cancelled", "Deal closed"] as const;

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { google, sheets_v4 } from "googleapis";
 
 export const SHEET_SCHEMAS: Record<string, string[]> = {
@@ -68,6 +69,11 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "last_inbound_at",
     "last_contact_at",
     "last_followup_at",
+    "next_followup_at",
+    "lost_reason",
+    "unit_id",
+    "booking_date",
+    "closed_at",
   ],
   Properties: [
     "id",
@@ -102,6 +108,7 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "notes",
     "created_at",
     "lead_id",
+    "outcome",
   ],
   Activities: [
     "id",
@@ -129,6 +136,7 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "completed_at",
     "created_by_id",
     "created_at",
+    "related_id",
   ],
   Quotations: [
     "id",
@@ -239,6 +247,9 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "notes",
     "partner_since",
     "created_at",
+    "phones",
+    "source",
+    "last_imported_at",
   ],
   CommissionAgreements: [
     "id",
@@ -258,6 +269,10 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "notes",
     "created_at",
     "updated_at",
+    "agreement_ref",
+    "renewal_notice_days",
+    "exclusive",
+    "document_url",
   ],
   Lenders: [
     "id",
@@ -350,6 +365,8 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "reason",
     "actor_id",
     "created_at",
+    "note",
+    "next_followup_at",
   ],
   Audit: ["id", "actor_id", "actor_name", "action", "detail", "created_at"],
   VaultDocuments: [
@@ -385,6 +402,12 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "chunk_count",
   ],
   BlobChunks: ["id", "kind", "parent_id", "chunk_index", "data"],
+  Units: [
+    "id","property_id","developer_id","agreement_id","unit_no","tower","floor","config","carpet_sqft","list_price","status","buyer_lead_id","booked_at","sold_at","agreement_value","commission_status","commission_amount","notes","created_at","updated_at",
+  ],
+  ReraImports: [
+    "id","batch_id","file_name","uploaded_by_id","started_at","rows_total","inserted","merged","skipped","failed","status","error_log_json",
+  ],
   ReraProjects: [
     "id",
     "registration_number",
@@ -401,6 +424,15 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "data_source",
     "lead_id",
     "created_at",
+    "pincode",
+    "area",
+    "promoter_phone",
+    "promoter_email",
+    "completion_date",
+    "total_units",
+    "developer_id",
+    "import_batch_id",
+    "updated_at",
   ],
 };
 
@@ -459,6 +491,153 @@ function getSheetsClient(): sheets_v4.Sheets {
   return cachedSheetsClient;
 }
 
+export const SHEET_QUOTA_ERROR_MESSAGE =
+  "Workspace storage is temporarily busy due to rate limits. Please retry in a few seconds.";
+
+export class SheetQuotaError extends Error {
+  readonly status = 429;
+  readonly code = 429;
+
+  constructor(message = SHEET_QUOTA_ERROR_MESSAGE) {
+    super(message);
+    this.name = "SheetQuotaError";
+  }
+}
+
+export function isSheetQuotaError(err: unknown): boolean {
+  if (typeof err === "string") {
+    return /quota exceeded|rate[ -]?limit|too many requests|resource_exhausted|\b429\b/i.test(
+      err,
+    );
+  }
+  const seen = new Set<unknown>();
+  let current: unknown = err;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    if (current instanceof SheetQuotaError) return true;
+    const e = current as {
+      name?: unknown;
+      status?: unknown;
+      statusCode?: unknown;
+      code?: unknown;
+      message?: unknown;
+      errors?: Array<{ reason?: unknown; message?: unknown }>;
+      response?: {
+        status?: unknown;
+        data?: {
+          error?: {
+            code?: unknown;
+            status?: unknown;
+            message?: unknown;
+          };
+        };
+      };
+      cause?: unknown;
+    };
+    if (e.name === "SheetQuotaError") return true;
+    if (
+      e.status === 429 ||
+      e.statusCode === 429 ||
+      e.code === 429 ||
+      e.code === "429" ||
+      e.response?.status === 429 ||
+      e.response?.data?.error?.code === 429 ||
+      e.response?.data?.error?.status === "RESOURCE_EXHAUSTED"
+    ) {
+      return true;
+    }
+    if (Array.isArray(e.errors)) {
+      for (const item of e.errors) {
+        if (
+          item?.reason === "rateLimitExceeded" ||
+          item?.reason === "quotaExceeded" ||
+          item?.reason === "userRateLimitExceeded"
+        ) {
+          return true;
+        }
+        if (
+          typeof item?.message === "string" &&
+          /quota exceeded|rate[ -]?limit|too many requests|resource_exhausted|\b429\b/i.test(
+            item.message,
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+    const msg =
+      typeof e.message === "string"
+        ? e.message
+        : typeof e.response?.data?.error?.message === "string"
+          ? e.response.data.error.message
+          : "";
+    if (
+      msg &&
+      /quota exceeded|rate[ -]?limit|too many requests|resource_exhausted|\b429\b/i.test(
+        msg,
+      )
+    ) {
+      return true;
+    }
+    current = e.cause;
+  }
+  return false;
+}
+
+function toSanitizedSheetsError(err: unknown): unknown {
+  if (err instanceof SheetQuotaError) return err;
+  if (isSheetQuotaError(err)) {
+    return new SheetQuotaError(SHEET_QUOTA_ERROR_MESSAGE);
+  }
+  return err;
+}
+
+async function callSheets<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    throw toSanitizedSheetsError(err);
+  }
+}
+
+// Per-HTTP-request read cache ONLY (never cache row data across HTTP requests).
+type SheetCacheEntry = {
+  epoch: number;
+  rows: Record<string, string>[];
+};
+type SheetRequestCache = Map<string, SheetCacheEntry>;
+const sheetRequestStorage = new AsyncLocalStorage<SheetRequestCache>();
+const tabMutationEpochs = new Map<string, number>();
+let globalMutationEpoch = 0;
+
+function getTabEpoch(tab: string): number {
+  return globalMutationEpoch + (tabMutationEpochs.get(tab) ?? 0);
+}
+
+function getFreshCachedRows(
+  store: SheetRequestCache | undefined,
+  tab: string,
+): Record<string, string>[] | undefined {
+  if (!store) return undefined;
+  const entry = store.get(tab);
+  if (!entry) return undefined;
+  if (entry.epoch !== getTabEpoch(tab)) {
+    store.delete(tab);
+    return undefined;
+  }
+  return entry.rows.map((r) => ({ ...r }));
+}
+
+export async function withSheetRequestCache<T>(
+  fn: () => Promise<T>,
+): Promise<T> {
+  const existing = sheetRequestStorage.getStore();
+  if (existing) {
+    return fn();
+  }
+  return sheetRequestStorage.run(new Map(), fn);
+}
+
 // Structural metadata cache ONLY (never cache row data across requests for Vercel serverless coherence).
 let tabsEnsured = false;
 let ensureInFlight: Promise<{
@@ -466,18 +645,36 @@ let ensureInFlight: Promise<{
   alreadyEnsured: boolean;
 }> | null = null;
 let lastSpreadsheetId = "";
+let metadataGeneration = 0;
 const sheetIds = new Map<string, number>();
 const tabHeaders = new Map<string, string[]>();
+
+export function getSheetMetadataGeneration(): number {
+  return metadataGeneration;
+}
 
 export function resetSheetMetadataCache(): void {
   tabsEnsured = false;
   ensureInFlight = null;
   sheetIds.clear();
   tabHeaders.clear();
+  metadataGeneration += 1;
+  invalidateSheetCache();
 }
 
-export function invalidateSheetCache(_tab?: string): void {
-  // Row data is intentionally never cached cross-request on serverless instances.
+export function invalidateSheetCache(tab?: string): void {
+  if (tab) {
+    tabMutationEpochs.set(tab, (tabMutationEpochs.get(tab) ?? 0) + 1);
+  } else {
+    globalMutationEpoch += 1;
+  }
+  const store = sheetRequestStorage.getStore();
+  if (!store) return;
+  if (tab) {
+    store.delete(tab);
+  } else {
+    store.clear();
+  }
 }
 
 const lockQueues = new Map<string, Promise<void>>();
@@ -530,10 +727,12 @@ export async function ensureSheetTabs(): Promise<{
   ensureInFlight = (async () => {
     try {
       const sheets = getSheetsClient();
-      const meta = await sheets.spreadsheets.get({
-        spreadsheetId,
-        fields: "sheets.properties(sheetId,title)",
-      });
+      const meta = await callSheets(() =>
+        sheets.spreadsheets.get({
+          spreadsheetId,
+          fields: "sheets.properties(sheetId,title)",
+        }),
+      );
 
       sheetIds.clear();
       for (const s of meta.data.sheets ?? []) {
@@ -548,14 +747,16 @@ export async function ensureSheetTabs(): Promise<{
       const missingTabs = ALL_SHEET_TABS.filter((t) => !sheetIds.has(t));
 
       if (missingTabs.length > 0) {
-        const addRes = await sheets.spreadsheets.batchUpdate({
-          spreadsheetId,
-          requestBody: {
-            requests: missingTabs.map((title) => ({
-              addSheet: { properties: { title } },
-            })),
-          },
-        });
+        const addRes = await callSheets(() =>
+          sheets.spreadsheets.batchUpdate({
+            spreadsheetId,
+            requestBody: {
+              requests: missingTabs.map((title) => ({
+                addSheet: { properties: { title } },
+              })),
+            },
+          }),
+        );
         for (const reply of addRes.data.replies ?? []) {
           const props = reply.addSheet?.properties;
           if (props?.title && typeof props.sheetId === "number") {
@@ -565,6 +766,7 @@ export async function ensureSheetTabs(): Promise<{
       }
 
       const headerWrites: sheets_v4.Schema$ValueRange[] = [];
+      const modifiedTabs = new Set<string>(missingTabs);
 
       for (const tab of missingTabs) {
         const expected = SHEET_SCHEMAS[tab];
@@ -576,10 +778,12 @@ export async function ensureSheetTabs(): Promise<{
       }
 
       if (existingTabs.length > 0) {
-        const headerRes = await sheets.spreadsheets.values.batchGet({
-          spreadsheetId,
-          ranges: existingTabs.map((t) => `${t}!1:1`),
-        });
+        const headerRes = await callSheets(() =>
+          sheets.spreadsheets.values.batchGet({
+            spreadsheetId,
+            ranges: existingTabs.map((t) => `${t}!1:1`),
+          }),
+        );
         const valueRanges = headerRes.data.valueRanges ?? [];
         for (let i = 0; i < existingTabs.length; i++) {
           const tab = existingTabs[i];
@@ -597,6 +801,7 @@ export async function ensureSheetTabs(): Promise<{
               values: [expected],
             });
             tabHeaders.set(tab, [...expected]);
+            modifiedTabs.add(tab);
           } else {
             const missingCols = expected.filter((col) => !existing.includes(col));
             if (missingCols.length > 0) {
@@ -606,6 +811,7 @@ export async function ensureSheetTabs(): Promise<{
                 values: [missingCols],
               });
               tabHeaders.set(tab, [...existing, ...missingCols]);
+              modifiedTabs.add(tab);
             } else {
               tabHeaders.set(tab, existing);
             }
@@ -614,20 +820,26 @@ export async function ensureSheetTabs(): Promise<{
       }
 
       if (headerWrites.length > 0) {
-        await sheets.spreadsheets.values.batchUpdate({
-          spreadsheetId,
-          requestBody: {
-            valueInputOption: "RAW",
-            data: headerWrites,
-          },
-        });
+        await callSheets(() =>
+          sheets.spreadsheets.values.batchUpdate({
+            spreadsheetId,
+            requestBody: {
+              valueInputOption: "RAW",
+              data: headerWrites,
+            },
+          }),
+        );
+      }
+
+      for (const tab of modifiedTabs) {
+        invalidateSheetCache(tab);
       }
 
       tabsEnsured = true;
       return { created: missingTabs, alreadyEnsured: false };
     } catch (error) {
       resetSheetMetadataCache();
-      throw error;
+      throw toSanitizedSheetsError(error);
     } finally {
       ensureInFlight = null;
     }
@@ -678,10 +890,12 @@ async function getSheetIdForTab(tab: string): Promise<number> {
   if (typeof cached === "number") return cached;
   const sheets = getSheetsClient();
   const spreadsheetId = getSpreadsheetId();
-  const meta = await sheets.spreadsheets.get({
-    spreadsheetId,
-    fields: "sheets.properties(sheetId,title)",
-  });
+  const meta = await callSheets(() =>
+    sheets.spreadsheets.get({
+      spreadsheetId,
+      fields: "sheets.properties(sheetId,title)",
+    }),
+  );
   for (const s of meta.data.sheets ?? []) {
     if (s.properties?.title && typeof s.properties.sheetId === "number") {
       sheetIds.set(s.properties.title, s.properties.sheetId);
@@ -698,31 +912,118 @@ export async function batchGetRows(
   tabs: string[],
 ): Promise<Record<string, Record<string, string>[]>> {
   if (tabs.length === 0) return {};
+  const store = sheetRequestStorage.getStore();
+  const uniqueTabs = Array.from(new Set(tabs));
+
+  if (store) {
+    const out: Record<string, Record<string, string>[]> = {};
+    const missing: string[] = [];
+    for (const tab of uniqueTabs) {
+      const hit = getFreshCachedRows(store, tab);
+      if (hit) {
+        out[tab] = hit;
+      } else {
+        missing.push(tab);
+      }
+    }
+
+    if (missing.length > 0) {
+      await ensureSheetTabs();
+      const tabsToFetch: string[] = [];
+      for (const tab of missing) {
+        const hit = getFreshCachedRows(store, tab);
+        if (hit) {
+          out[tab] = hit;
+        } else {
+          tabsToFetch.push(tab);
+        }
+      }
+      if (tabsToFetch.length > 0) {
+        const readEpochs = new Map<string, number>();
+        for (const tab of tabsToFetch) {
+          readEpochs.set(tab, getTabEpoch(tab));
+        }
+        const sheets = getSheetsClient();
+        const spreadsheetId = getSpreadsheetId();
+        const res = await callSheets(() =>
+          sheets.spreadsheets.values.batchGet({
+            spreadsheetId,
+            ranges: tabsToFetch.map((t) => `${t}!A:ZZ`),
+          }),
+        );
+        const valueRanges = res.data.valueRanges ?? [];
+        for (let i = 0; i < tabsToFetch.length; i++) {
+          const tab = tabsToFetch[i];
+          const parsed = parseValueGrid(tab, valueRanges[i]?.values);
+          out[tab] = parsed;
+          const readEpoch = readEpochs.get(tab)!;
+          if (getTabEpoch(tab) === readEpoch) {
+            store.set(tab, {
+              epoch: readEpoch,
+              rows: parsed.map((r) => ({ ...r })),
+            });
+          }
+        }
+      }
+    }
+
+    const result: Record<string, Record<string, string>[]> = {};
+    for (const tab of tabs) {
+      result[tab] = (out[tab] ?? []).map((r) => ({ ...r }));
+    }
+    return result;
+  }
+
   await ensureSheetTabs();
   const sheets = getSheetsClient();
   const spreadsheetId = getSpreadsheetId();
-  const res = await sheets.spreadsheets.values.batchGet({
-    spreadsheetId,
-    ranges: tabs.map((t) => `${t}!A:ZZ`),
-  });
+  const res = await callSheets(() =>
+    sheets.spreadsheets.values.batchGet({
+      spreadsheetId,
+      ranges: uniqueTabs.map((t) => `${t}!A:ZZ`),
+    }),
+  );
   const valueRanges = res.data.valueRanges ?? [];
+  const fetched = new Map<string, Record<string, string>[]>();
+  for (let i = 0; i < uniqueTabs.length; i++) {
+    const tab = uniqueTabs[i];
+    fetched.set(tab, parseValueGrid(tab, valueRanges[i]?.values));
+  }
   const out: Record<string, Record<string, string>[]> = {};
-  for (let i = 0; i < tabs.length; i++) {
-    const tab = tabs[i];
-    out[tab] = parseValueGrid(tab, valueRanges[i]?.values);
+  for (const tab of tabs) {
+    out[tab] = (fetched.get(tab) ?? []).map((r) => ({ ...r }));
   }
   return out;
 }
 
 export async function getRows(tab: string): Promise<Record<string, string>[]> {
+  const store = sheetRequestStorage.getStore();
+  const cached = getFreshCachedRows(store, tab);
+  if (cached) {
+    return cached;
+  }
   await ensureSheetTabs();
+  const cachedAfterEnsure = getFreshCachedRows(store, tab);
+  if (cachedAfterEnsure) {
+    return cachedAfterEnsure;
+  }
+  const readEpoch = getTabEpoch(tab);
   const sheets = getSheetsClient();
   const spreadsheetId = getSpreadsheetId();
-  const res = await sheets.spreadsheets.values.get({
-    spreadsheetId,
-    range: `${tab}!A:ZZ`,
-  });
-  return parseValueGrid(tab, res.data.values);
+  const res = await callSheets(() =>
+    sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${tab}!A:ZZ`,
+    }),
+  );
+  const parsed = parseValueGrid(tab, res.data.values);
+  if (store && getTabEpoch(tab) === readEpoch) {
+    store.set(tab, {
+      epoch: readEpoch,
+      rows: parsed.map((r) => ({ ...r })),
+    });
+  }
+  return parsed;
 }
 
 export async function appendRows(
@@ -738,13 +1039,16 @@ export async function appendRows(
     headers.map((h) => (data[h] !== undefined && data[h] !== null ? String(data[h]) : "")),
   );
 
-  await sheets.spreadsheets.values.append({
-    spreadsheetId,
-    range: `${tab}!A1`,
-    valueInputOption: "RAW",
-    insertDataOption: "INSERT_ROWS",
-    requestBody: { values: matrix },
-  });
+  await callSheets(() =>
+    sheets.spreadsheets.values.append({
+      spreadsheetId,
+      range: `${tab}!A1`,
+      valueInputOption: "RAW",
+      insertDataOption: "INSERT_ROWS",
+      requestBody: { values: matrix },
+    }),
+  );
+  invalidateSheetCache(tab);
 
   return matrix.map((rowValues) => {
     const saved: Record<string, string> = {};
@@ -772,10 +1076,12 @@ export async function updateRowByKey(
   await ensureSheetTabs();
   const sheets = getSheetsClient();
   const spreadsheetId = getSpreadsheetId();
-  const res = await sheets.spreadsheets.values.get({
-    spreadsheetId,
-    range: `${tab}!A:ZZ`,
-  });
+  const res = await callSheets(() =>
+    sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${tab}!A:ZZ`,
+    }),
+  );
 
   const values = res.data.values ?? [];
   const headers =
@@ -809,18 +1115,64 @@ export async function updateRowByKey(
   });
 
   const endCol = colToLetter(Math.max(1, headers.length));
-  await sheets.spreadsheets.values.update({
-    spreadsheetId,
-    range: `${tab}!A${sheetRowNumber}:${endCol}${sheetRowNumber}`,
-    valueInputOption: "RAW",
-    requestBody: { values: [merged] },
-  });
+  await callSheets(() =>
+    sheets.spreadsheets.values.update({
+      spreadsheetId,
+      range: `${tab}!A${sheetRowNumber}:${endCol}${sheetRowNumber}`,
+      valueInputOption: "RAW",
+      requestBody: { values: [merged] },
+    }),
+  );
+  invalidateSheetCache(tab);
 
   const saved: Record<string, string> = {};
   headers.forEach((h, i) => {
     if (h) saved[h] = merged[i];
   });
   return saved;
+}
+
+/**
+ * Update many rows of one tab (matched by id) with a single read and a single
+ * batched write. Returns the number of rows updated.
+ */
+export async function updateRowsByIds(
+  tab: string,
+  updatesById: Map<string, Record<string, unknown>>,
+): Promise<number> {
+  if (updatesById.size === 0) return 0;
+  await ensureSheetTabs();
+  const sheets = getSheetsClient();
+  const spreadsheetId = getSpreadsheetId();
+  const res = await callSheets(() =>
+    sheets.spreadsheets.values.get({ spreadsheetId, range: `${tab}!A:ZZ` }),
+  );
+  const values = res.data.values ?? [];
+  const headers = (values[0] ?? []).map((h) => String(h ?? "").trim());
+  const idIdx = headers.indexOf("id");
+  if (idIdx === -1) throw new Error(`Tab ${tab} does not have an id column.`);
+  const endCol = colToLetter(Math.max(1, headers.length));
+  const data: sheets_v4.Schema$ValueRange[] = [];
+  for (let i = 1; i < values.length; i++) {
+    const row = values[i] ?? [];
+    const upd = updatesById.get(String(row[idIdx] ?? "").trim());
+    if (!upd) continue;
+    const merged = headers.map((h, c) =>
+      h && h in upd
+        ? upd[h] !== undefined && upd[h] !== null ? String(upd[h]) : ""
+        : row[c] !== undefined && row[c] !== null ? String(row[c]) : "",
+    );
+    data.push({ range: `${tab}!A${i + 1}:${endCol}${i + 1}`, values: [merged] });
+  }
+  if (data.length === 0) return 0;
+  await callSheets(() =>
+    sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId,
+      requestBody: { valueInputOption: "RAW", data },
+    }),
+  );
+  invalidateSheetCache(tab);
+  return data.length;
 }
 
 export async function updateRowById(
@@ -838,10 +1190,12 @@ export async function deleteRowsWhere(
   await ensureSheetTabs();
   const sheets = getSheetsClient();
   const spreadsheetId = getSpreadsheetId();
-  const res = await sheets.spreadsheets.values.get({
-    spreadsheetId,
-    range: `${tab}!A:ZZ`,
-  });
+  const res = await callSheets(() =>
+    sheets.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${tab}!A:ZZ`,
+    }),
+  );
 
   const values = res.data.values ?? [];
   if (values.length <= 1) return 0;
@@ -870,21 +1224,24 @@ export async function deleteRowsWhere(
   const sheetId = await getSheetIdForTab(tab);
   matchingSheetIndices.sort((a, b) => b - a);
 
-  await sheets.spreadsheets.batchUpdate({
-    spreadsheetId,
-    requestBody: {
-      requests: matchingSheetIndices.map((startIndex) => ({
-        deleteDimension: {
-          range: {
-            sheetId,
-            dimension: "ROWS",
-            startIndex,
-            endIndex: startIndex + 1,
+  await callSheets(() =>
+    sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: matchingSheetIndices.map((startIndex) => ({
+          deleteDimension: {
+            range: {
+              sheetId,
+              dimension: "ROWS",
+              startIndex,
+              endIndex: startIndex + 1,
+            },
           },
-        },
-      })),
-    },
-  });
+        })),
+      },
+    }),
+  );
+  invalidateSheetCache(tab);
 
   return matchingSheetIndices.length;
 }

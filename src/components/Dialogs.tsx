@@ -1186,7 +1186,7 @@ export default function Dialogs() {
             required
             minLength={3}
             maxLength={50}
-            pattern="[a-zA-Z0-9._-]+"
+            pattern="[a-zA-Z0-9._\-]+"
             placeholder="e.g. rahul.sharma"
           />
         </label>

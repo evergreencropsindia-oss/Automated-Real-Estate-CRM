@@ -5,6 +5,7 @@ export const PAGES = [
   "Dashboard",
   "Clients",
   "Property inventory",
+  "Unit inventory",
   "Site visits",
   "Sales pipeline",
   "Follow-ups",
@@ -28,7 +29,7 @@ export const PAGES = [
   "Access control",
   "Settings",
 ] as const;
-export const WORKSPACE_PAGES: Page[] = ["Dashboard", "Clients", "Property inventory", "Site visits", "Sales pipeline", "Follow-ups"];
+export const WORKSPACE_PAGES: Page[] = ["Dashboard", "Clients", "Property inventory", "Unit inventory", "Site visits", "Sales pipeline", "Follow-ups"];
 export const LEADGEN_PAGES: Page[] = ["Lead inbox", "RERA leads"];
 export const BOOKS_PAGES: Page[] = ["Quotations", "Invoices", "Receipts", "Finance records"];
 export const FINANCE_PAGES: Page[] = ["Home loans", "Lenders & norms", "Document vault"];

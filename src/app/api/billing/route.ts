@@ -19,13 +19,21 @@ import {
   validateSettings,
 } from "@/lib/invoice-numbering";
 import { RECEIPT_MODES } from "@/lib/operations-model";
-import { updateRowById, withSheetLock } from "@/lib/sheets-db";
+import {
+  invalidateSheetCache,
+  isSheetQuotaError,
+  SHEET_QUOTA_ERROR_MESSAGE,
+  updateRowById,
+  withSheetLock,
+  withSheetRequestCache,
+} from "@/lib/sheets-db";
 import {
   addAudit,
   createInvoice,
   createReceipt,
   deleteInvoice,
   deleteReceipt,
+  findClientById,
   findDeveloperById,
   findInvoiceById,
   findInvoiceByNumber,
@@ -85,7 +93,8 @@ function parseLines(raw: unknown): LineInput[] {
 }
 
 export async function POST(req: NextRequest) {
-  try {
+  return withSheetRequestCache(async () => {
+    try {
     guardOrigin(req);
     const ctx = await financeContext(req);
     const { action, payload: p = {} } = await req.json();
@@ -103,17 +112,45 @@ export async function POST(req: NextRequest) {
       ctx.allow("manageSettings");
     };
 
-    const loadInvoice = async (value: unknown) => {
+    const loadInvoice = async (
+      value: unknown,
+      options: { allowOrphaned?: boolean; forDelete?: boolean } = {},
+    ) => {
       const found = await findInvoiceById(numberInput(value, "Invoice", 1));
       requireCondition(found, "Invoice not found.", 404);
       const inv = found.invoice;
-      if (inv.clientId) await ctx.client(inv.clientId);
-      else
+      if (inv.clientId) {
+        const clientRecord = await findClientById(inv.clientId);
+        if (clientRecord) {
+          requireCondition(
+            ctx.p.viewAllClients || clientRecord.ownerId === ctx.user.id,
+            "This client is outside your assigned book.",
+            403,
+          );
+        } else {
+          const canCleanOrphan =
+            options.allowOrphaned === true &&
+            (ctx.user.role === "Admin" ||
+              ctx.p.manageBilling ||
+              (options.forDelete === true && ctx.p.deleteFinance));
+          requireCondition(canCleanOrphan, "Client not found.", 404);
+        }
+      } else if (
+        inv.kind !== "Developer commission" &&
+        !inv.developerId &&
+        options.allowOrphaned === true &&
+        (ctx.user.role === "Admin" ||
+          ctx.p.manageBilling ||
+          (options.forDelete === true && ctx.p.deleteFinance))
+      ) {
+        // Unlinked/orphaned client invoice (client deleted -> clientId: null): allow cleanup
+      } else {
         requireCondition(
           ctx.p.viewAllClients,
           "Developer invoices are restricted to workspace administrators.",
           403,
         );
+      }
       return inv;
     };
 
@@ -256,6 +293,7 @@ export async function POST(req: NextRequest) {
       );
 
       await withSheetLock("billing", async () => {
+        invalidateSheetCache();
         if (p.number) {
           const requestedNumber = clean(p.number, 40).toUpperCase();
           requireCondition(
@@ -330,6 +368,7 @@ export async function POST(req: NextRequest) {
     } else if (action === "invoice.fromQuotation") {
       finance();
       await withSheetLock("billing", async () => {
+        invalidateSheetCache();
         const found = await findQuotationById(
           numberInput(p.quotationId, "Quotation", 1),
         );
@@ -443,6 +482,7 @@ export async function POST(req: NextRequest) {
       requireCondition(ids.length, "Select at least one booking to invoice.");
 
       await withSheetLock("billing", async () => {
+        invalidateSheetCache();
         const [{ quotations: allQuotes }, propertyRows, agreementRows] =
           await Promise.all([
             listQuotations(),
@@ -546,7 +586,8 @@ export async function POST(req: NextRequest) {
     } else if (action === "invoice.cancel") {
       finance();
       await withSheetLock("billing", async () => {
-        const inv = await loadInvoice(p.id);
+        invalidateSheetCache();
+        const inv = await loadInvoice(p.id, { allowOrphaned: true });
         requireCondition(
           inv.amountPaid === 0,
           "Delete or reverse the receipts on this invoice before cancelling it.",
@@ -567,7 +608,11 @@ export async function POST(req: NextRequest) {
       finance();
       ctx.allow("deleteFinance");
       await withSheetLock("billing", async () => {
-        const inv = await loadInvoice(p.id);
+        invalidateSheetCache();
+        const inv = await loadInvoice(p.id, {
+          allowOrphaned: true,
+          forDelete: true,
+        });
         const recs = await listReceiptsByInvoiceId(inv.id);
         requireCondition(
           recs.length === 0,
@@ -584,6 +629,7 @@ export async function POST(req: NextRequest) {
     } else if (action === "receipt.save") {
       finance();
       await withSheetLock("billing", async () => {
+        invalidateSheetCache();
         const inv = await loadInvoice(p.invoiceId);
         requireCondition(
           !["Cancelled", "Draft"].includes(inv.status),
@@ -680,6 +726,7 @@ export async function POST(req: NextRequest) {
       finance();
       ctx.allow("deleteFinance");
       await withSheetLock("billing", async () => {
+        invalidateSheetCache();
         const rec = await findReceiptById(numberInput(p.id, "Receipt", 1));
         requireCondition(rec, "Receipt not found.", 404);
         await loadInvoice(rec.invoiceId);
@@ -702,6 +749,13 @@ export async function POST(req: NextRequest) {
       data: await loadWorkspace(ctx.user.id),
     });
   } catch (error) {
+    if (isSheetQuotaError(error)) {
+      return Response.json(
+        { error: SHEET_QUOTA_ERROR_MESSAGE },
+        { status: 429 },
+      );
+    }
     return financeFailure(error);
   }
+  });
 }

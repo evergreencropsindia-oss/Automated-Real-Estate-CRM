@@ -1,12 +1,12 @@
 import type { Workspace } from "./model";
-import { STAGES } from "./model";
+import { STAGES, STAGE_PROBABILITY } from "./model";
 import { periodEndForKey, periodStartForKey, previousPeriodRange } from "./operations-model";
 import { agingBucket, AGING_BUCKETS, commissionLines, daysOverdue, outstanding, type Invoice } from "./finance-model";
 import type { Kpi, ReportPayload, ReportScope } from "./report-model";
 
 const DAY = 86400000;
 const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : 0);
-const PROBABILITY: Record<string, number> = { New: 10, Interested: 30, "Site visit": 60, "Deal closed": 100 };
+const PROBABILITY = STAGE_PROBABILITY;
 type Range = { start: Date; end: Date };
 const inR = (iso: string | null | undefined, r: Range) => { if (!iso) return false; const t = Date.parse(iso); return t >= +r.start && t < +r.end; };
 

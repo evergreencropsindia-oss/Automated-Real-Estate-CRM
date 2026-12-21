@@ -42,6 +42,7 @@ import {
   rowToQuotation,
   rowToReceipt,
   rowToReraProject,
+
   rowToStageChange,
   rowToTask,
   rowToVaultDocument,
@@ -52,6 +53,8 @@ import {
   type WorksheetRow,
 } from "./sheets-store";
 import { vaultConfigured } from "./vault";
+import { rowToUnit } from "./units-model";
+import type { LeadExtra } from "./operations-store";
 
 // Read all relational tabs in 1 batchGet call, intentionally excluding BlobChunks
 // so binary payloads are only fetched on-demand during file downloads.
@@ -323,6 +326,27 @@ export async function loadWorkspaceFromSheets(
         .slice(0, 200)
     : [];
 
+  const units = perms.manageInventory || perms.manageCommission || perms.viewAllClients
+    ? (raw.Units ?? []).map((r, i) => rowToUnit(r, i)).map((u) => (perms.manageCommission || perms.viewFinancials ? u : { ...u, commissionAmount: 0, commissionStatus: "" }))
+    : [];
+  const reraImports = perms.manageRera
+    ? (raw.ReraImports ?? [])
+        .map((r) => ({
+          id: Number(r.id), batchId: r.batch_id || "", fileName: r.file_name || "", startedAt: r.started_at || "",
+          total: Number(r.rows_total || 0), inserted: Number(r.inserted || 0), merged: Number(r.merged || 0),
+          skipped: Number(r.skipped || 0), failed: Number(r.failed || 0), status: r.status || "",
+          errors: (() => { try { return JSON.parse(r.error_log_json || "[]"); } catch { return []; } })(),
+        }))
+        .sort((a, b) => b.id - a.id)
+        .slice(0, 20)
+    : [];
+  const leadExtras: Record<number, LeadExtra> = {};
+  for (const r of raw.Leads ?? []) {
+    const id = Number(r.id);
+    if (!leadIds.has(id)) continue;
+    leadExtras[id] = { nextFollowupAt: r.next_followup_at || "", lostReason: r.lost_reason || "", unitId: Number(r.unit_id) > 0 ? Number(r.unit_id) : null, bookingDate: r.booking_date || "", closedAt: r.closed_at || "" };
+  }
+
   const scopedPartners =
     perms.managePartnerProfile || perms.manageAccess ? partnerProfiles : [];
 
@@ -441,6 +465,9 @@ export async function loadWorkspaceFromSheets(
       invoices,
       invoiceItems,
       receipts,
+      units,
+      reraImports,
+      leadExtras,
       reraFeedConfigured: !!process.env.RERA_FEED_URL,
       worksheetTemplate: !!process.env.WHATSAPP_WORKSHEET_TEMPLATE,
     },

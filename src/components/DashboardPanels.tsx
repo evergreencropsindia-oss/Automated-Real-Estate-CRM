@@ -5,7 +5,7 @@ import {
   Clock3, HandCoins, Handshake, Layers3, ReceiptIndianRupee, Store, TrendingUp, Wallet,
 } from "lucide-react";
 import { money, periodStart } from "@/lib/model";
-import { STAGES } from "@/lib/model";
+import { STAGES, STAGE_PROBABILITY } from "@/lib/model";
 import { aging, commissionLines, daysOverdue, outstanding } from "@/lib/finance-model";
 import { useCRM } from "./context";
 import { Avatar, Empty } from "./ui";
@@ -136,7 +136,7 @@ export function SalesPanels() {
   const bookings = data.operations.quotations.filter((q) => ["Accepted", "Invoiced"].includes(q.status));
   const monthBookings = bookings.filter((q) => Date.parse(q.updatedAt || q.createdAt) >= monthStart);
   const saleValue = bookings.reduce((n, q) => n + q.propertyValue, 0);
-  const PROB: Record<string, number> = { New: 10, Interested: 30, "Site visit": 60 };
+  const PROB = STAGE_PROBABILITY;
   const weighted = open.reduce((n, l) => n + Math.round((l.budget * (PROB[l.stage] || 0)) / 100), 0);
   const maxStage = Math.max(1, ...STAGES.map((s) => leads.filter((l) => l.stage === s).length));
   const visits = data.visits.filter((v) => v.status !== "Cancelled");

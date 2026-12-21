@@ -4,6 +4,7 @@ import {
   Activity,
   Bell,
   Building2,
+  KeyRound,
   CalendarDays,
   Check,
   ClipboardList,
@@ -67,6 +68,7 @@ import ReportsCenter from "./reports/ReportsCenter";
 import TasksPage from "./operations/Tasks";
 import WorksheetPage from "./operations/Worksheet";
 import ReraPage from "./operations/Rera";
+import UnitsPage from "./operations/Units";
 import DeveloperPartners from "./partners/DeveloperPartners";
 import { InvoicesPage, ReceiptsPage, RecordsPage } from "./finance/Books";
 import HomeLoansPage from "./finance/HomeLoans";
@@ -87,6 +89,7 @@ const icons: Record<Page, LucideIcon> = {
   Clients: Contact,
   "Lead inbox": Inbox,
   "Property inventory": Building2,
+  "Unit inventory": KeyRound,
   "Site visits": CalendarDays,
   "Sales pipeline": Columns3,
   "Follow-ups": ListTodo,
@@ -138,7 +141,7 @@ export default function CRM({ initial }: { initial: Workspace }) {
       try {
         const financeAction = /^(loan\.|lender\.|document\.)/.test(action);
         const billingAction = /^(invoice\.|receipt\.)/.test(action);
-        const operationsAction = /^(partner\.|developer\.|agreement\.|property\.link|member\.whatsapp|quotation\.|task\.|worksheet\.|rera\.)/.test(action);
+        const operationsAction = /^(partner\.|developer\.|agreement\.|property\.link|member\.whatsapp|quotation\.|task\.|worksheet\.|rera\.|unit\.|followup\.)/.test(action);
         const res = await fetch(
           financeAction
             ? "/api/finance"
@@ -254,6 +257,7 @@ export default function CRM({ initial }: { initial: Workspace }) {
   ].filter(Boolean).length;
   const canOpen = (p: Page) =>
     p === "Quotations" || p === "Invoices" || p === "Receipts" || p === "Finance records" ? data.permissions.manageBilling || data.permissions.viewFinancials
+    : p === "Unit inventory" ? data.permissions.manageInventory || data.permissions.manageCommission || data.permissions.viewAllClients
     : p === "Pending tasks" ? data.permissions.manageTasks
     : p === "Daily worksheet" ? data.permissions.sendWorksheet || data.permissions.manageTasks
     : p === "RERA leads" ? data.permissions.manageRera
@@ -621,6 +625,8 @@ export default function CRM({ initial }: { initial: Workspace }) {
               <WorksheetPage />
             ) : activePage === "Reports" ? (
               <ReportsCenter />
+            ) : activePage === "Unit inventory" ? (
+              <UnitsPage />
             ) : activePage === "RERA leads" ? (
               <ReraPage />
             ) : activePage === "Developer partners" ? (

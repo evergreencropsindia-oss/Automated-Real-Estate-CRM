@@ -18,6 +18,7 @@ import {
   linkClientForLead,
 } from "@/lib/business";
 import { openDealTask } from "@/lib/deal-task";
+import { closeLeadUnit, moveLeadStage, scheduleLeadFollowup } from "@/lib/deal-store";
 import { normalizeLoan, saveLoanProfile } from "@/lib/finance-service";
 import {
   CATEGORY_TYPES,
@@ -34,7 +35,13 @@ import {
   ROLES,
   type Permission,
 } from "@/lib/permissions";
-import { withSheetLock } from "@/lib/sheets-db";
+import {
+  invalidateSheetCache,
+  isSheetQuotaError,
+  SHEET_QUOTA_ERROR_MESSAGE,
+  withSheetLock,
+  withSheetRequestCache,
+} from "@/lib/sheets-db";
 import {
   addAudit,
   createActivity,
@@ -54,7 +61,9 @@ import {
   deleteMember,
   deleteProperty,
   deletePropertyPhotosByPropertyId,
+  deleteQuotation,
   deleteStageChangesByLeadId,
+  deleteTask,
   deleteVaultDocumentsByClientId,
   deleteVisit,
   deleteVisitsByLeadId,
@@ -68,14 +77,17 @@ import {
   getSettings,
   listClients,
   listDealTasks,
+  listInvoices,
   listLeads,
   listMembersRaw,
+  listQuotations,
   listTasks,
   listVisits,
   savePermissionRole,
   saveSettings,
   updateClient,
   updateDealTask,
+  updateInvoice,
   updateLead,
   updateMember,
   updateProperty,
@@ -136,15 +148,30 @@ function resolvePropertyImage(
 }
 
 export async function GET(req: NextRequest) {
-  const id = await resolveViewer(req.cookies);
-  if (id === null) {
-    return NextResponse.json(
-      { error: "Please sign in to your private workspace." },
-      { status: 401 },
-    );
-  }
-  return NextResponse.json(await loadWorkspace(id), {
-    headers: { "Cache-Control": "no-store" },
+  return withSheetRequestCache(async () => {
+    try {
+      const id = await resolveViewer(req.cookies);
+      if (id === null) {
+        return NextResponse.json(
+          { error: "Please sign in to your private workspace." },
+          { status: 401 },
+        );
+      }
+      return NextResponse.json(await loadWorkspace(id), {
+        headers: { "Cache-Control": "no-store" },
+      });
+    } catch (error) {
+      if (isSheetQuotaError(error)) {
+        return NextResponse.json(
+          { error: SHEET_QUOTA_ERROR_MESSAGE },
+          { status: 429 },
+        );
+      }
+      return NextResponse.json(
+        { error: "Could not load workspace. Please try again." },
+        { status: 500 },
+      );
+    }
   });
 }
 
@@ -156,7 +183,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  try {
+  return withSheetRequestCache(async () => {
+    try {
     const viewer = await resolveViewer(req.cookies);
     if (viewer === null) {
       return NextResponse.json(
@@ -341,6 +369,7 @@ export async function POST(req: NextRequest) {
         reason.length >= 3,
         "Add a short note explaining why this lead is moving stage.",
       );
+      await moveLeadStage({ leadId: l.id, to: p.stage, reason, lostReason: text(p.lostReason, 300), actorId: user.id });
       const changed = l.stage !== p.stage;
       await updateLead(l.id, { stage: p.stage });
       if (changed) {
@@ -363,6 +392,10 @@ export async function POST(req: NextRequest) {
         status: "Recorded",
         externalId: null,
       });
+      if (changed && p.stage === "Deal closed") await closeLeadUnit(l.id, user.id);
+      if (changed && p.nextFollowupAt && p.stage !== "Deal closed" && p.stage !== "Cancelled") {
+        await scheduleLeadFollowup({ leadId: l.id, clientId: l.clientId, dueAt: text(p.nextFollowupAt, 40), note: reason, assigneeId: l.memberId ?? user.id, actorId: user.id });
+      }
       message = `Lead moved to ${p.stage}`;
     } else if (action === "lead.requirements") {
       const l = await findLead(p.id);
@@ -461,6 +494,7 @@ export async function POST(req: NextRequest) {
         "Choose a visit time in the future.",
       );
       const visit = await withSheetLock("visit:book", async () => {
+        invalidateSheetCache("Visits");
         const allVisits = await listVisits();
         const winStart = +date - 29 * 60000;
         const winEnd = +date + 30 * 60000;
@@ -484,7 +518,7 @@ export async function POST(req: NextRequest) {
         });
       });
       id = visit.id;
-      if (l.stage !== "Deal closed") {
+      if (["New", "Contacted", "Interested"].includes(l.stage)) {
         await updateLead(l.id, { stage: "Site visit" });
       }
       await createActivity({
@@ -644,40 +678,8 @@ export async function POST(req: NextRequest) {
       message = `${prop.name} deleted`;
     } else if (action === "member.add" || action === "member.edit") {
       const editing = action === "member.edit";
-      const allMembers = await listMembersRaw();
-      const target = editing
-        ? allMembers.find((m) => m.id === num(p.id))
-        : undefined;
-      if (editing) demand(target, "User not found.");
-
       const name = text(p.name, 120);
       demand(name.length > 1, "Enter the user’s full name.");
-
-      const username =
-        p.username !== undefined
-          ? text(p.username, 50)
-          : target?.username || "";
-      demand(
-        /^[a-zA-Z0-9._-]{3,50}$/.test(username),
-        "Username must be 3–50 characters using letters, numbers, dots, underscores, or hyphens.",
-      );
-
-      const email =
-        p.email !== undefined
-          ? text(p.email, 250).toLowerCase()
-          : editing && target
-            ? target.email
-            : "";
-      demand(
-        !email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email),
-        "Enter a valid email address.",
-      );
-
-      const role = text(p.role, 40) || target?.role || "Staff";
-      demand(
-        ["Admin", "Staff", "Channel Partner"].includes(role),
-        "Choose a valid role.",
-      );
 
       const phone = text(p.phone, 30).replace(/[^+\d ]/g, "");
       demand(
@@ -690,143 +692,170 @@ export async function POST(req: NextRequest) {
         const problem = passwordProblem(password);
         demand(!problem, `Password: ${problem}`);
       }
+      const hashedPassword = password ? await hashPassword(password) : undefined;
 
-      const active =
-        p.active === undefined ? (target?.active ?? true) : p.active === true;
+      const auditEntry = await withSheetLock("member:add", async () => {
+        invalidateSheetCache("Members");
+        const allMembers = await listMembersRaw();
+        const target = editing
+          ? allMembers.find((m) => m.id === num(p.id))
+          : undefined;
+        if (editing) demand(target, "User not found.");
 
-      const values: Partial<MemberRow> = {
-        name,
-        username,
-        email,
-        role,
-        phone,
-        title: text(p.title, 80) || target?.title || "Property advisor",
-        serviceAreas: text(p.serviceAreas, 400),
-        monthlyTarget: num(p.monthlyTarget, 1000000000),
-        active,
-      };
-      if (password) values.passwordHash = await hashPassword(password);
-
-      const normUsername = username.toLowerCase();
-      const others = editing && target
-        ? allMembers.filter((m) => m.id !== target.id)
-        : allMembers;
-
-      demand(
-        !others.some(
-          (m) =>
-            (m.username && m.username.toLowerCase() === normUsername) ||
-            (m.email && m.email.toLowerCase() === normUsername),
-        ),
-        "Another user already signs in with that username.",
-      );
-      if (email) {
+        const username =
+          p.username !== undefined
+            ? text(p.username, 50)
+            : target?.username || "";
         demand(
-          !others.some(
-            (m) =>
-              (m.email && m.email.toLowerCase() === email) ||
-              (m.username && m.username.toLowerCase() === email),
-          ),
-          "Another user already signs in with that email.",
+          /^[a-zA-Z0-9._-]{3,50}$/.test(username),
+          "Username must be 3–50 characters using letters, numbers, dots, underscores, or hyphens.",
         );
-      }
 
-      if (editing && target) {
-        if (
-          target.username.toLowerCase() === "shahid" &&
-          normUsername !== "shahid"
-        ) {
-          demand(
-            false,
-            "The primary Shahid administrator username cannot be changed.",
-          );
-        }
-        if (
-          (target.email && envManagedEmail(target.email)) ||
-          (target.username && envManagedEmail(target.username))
-        ) {
-          demand(
-            role === target.role,
-            "This user’s role is managed by deployment configuration (CRM_AUTH_ACCOUNTS).",
-          );
-          demand(
-            email === target.email &&
-              (!target.username ||
-                normUsername === target.username.toLowerCase()),
-            "This login ID is managed by CRM_AUTH_ACCOUNTS and cannot be changed here.",
-          );
-        }
-        if (target.id === user.id) {
-          demand(active, "You cannot deactivate your own account.");
-          demand(role === target.role, "You cannot change your own role.");
-        }
-        if (target.role === "Admin" && (role !== "Admin" || !active)) {
-          const activeAdmins = allMembers.filter(
-            (m) => m.role === "Admin" && m.active,
-          );
-          demand(
-            activeAdmins.length > 1,
-            "Keep at least one active administrator.",
-          );
-        }
-        await updateMember(target.id, values);
-        await log(
-          "User updated",
-          `${name} (${username}) · ${role}${active ? "" : " · deactivated"}${password ? " · password reset" : ""}.`,
+        const email =
+          p.email !== undefined
+            ? text(p.email, 250).toLowerCase()
+            : editing && target
+              ? target.email
+              : "";
+        demand(
+          !email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email),
+          "Enter a valid email address.",
         );
-        id = target.id;
-        message = `${name} updated`;
-      } else {
-        const created = await createMember({
+
+        const role = text(p.role, 40) || target?.role || "Staff";
+        demand(
+          ["Admin", "Staff", "Channel Partner"].includes(role),
+          "Choose a valid role.",
+        );
+
+        const active =
+          p.active === undefined ? (target?.active ?? true) : p.active === true;
+
+        const values: Partial<MemberRow> = {
           name,
           username,
           email,
           role,
-          color: COLORS[Math.floor(Math.random() * COLORS.length)],
-          title: values.title || "Property advisor",
-          phone: phone || "",
-          serviceAreas: values.serviceAreas || "",
+          phone,
+          title: text(p.title, 80) || target?.title || "Property advisor",
+          serviceAreas: text(p.serviceAreas, 400),
+          monthlyTarget: num(p.monthlyTarget, 1000000000),
           active,
-          monthlyTarget: values.monthlyTarget || 0,
-          personalWhatsapp: "",
-          worksheetOptIn: false,
-          passwordHash: values.passwordHash || "",
-        });
-        await log(
-          "User added",
-          `${name} (${username}${email ? `, ${email}` : ""}) added as ${role}${password ? " with sign-in password" : ""}.`,
+        };
+        if (hashedPassword) values.passwordHash = hashedPassword;
+
+        const normUsername = username.toLowerCase();
+        const others =
+          editing && target
+            ? allMembers.filter((m) => m.id !== target.id)
+            : allMembers;
+
+        demand(
+          !others.some(
+            (m) =>
+              (m.username && m.username.toLowerCase() === normUsername) ||
+              (m.email && m.email.toLowerCase() === normUsername),
+          ),
+          "Another user already signs in with that username.",
         );
-        id = created.id;
-        message = `${name} added as ${role}${password ? "" : " — set a password to enable private sign-in"}`;
-      }
+        if (email) {
+          demand(
+            !others.some(
+              (m) =>
+                (m.email && m.email.toLowerCase() === email) ||
+                (m.username && m.username.toLowerCase() === email),
+            ),
+            "Another user already signs in with that email.",
+          );
+        }
+
+        if (editing && target) {
+          if (
+            target.username.toLowerCase() === "shahid" &&
+            normUsername !== "shahid"
+          ) {
+            demand(
+              false,
+              "The primary Shahid administrator username cannot be changed.",
+            );
+          }
+          if (
+            (target.email && envManagedEmail(target.email)) ||
+            (target.username && envManagedEmail(target.username))
+          ) {
+            demand(
+              role === target.role,
+              "This user’s role is managed by deployment configuration (CRM_AUTH_ACCOUNTS).",
+            );
+            demand(
+              email === target.email &&
+                (!target.username ||
+                  normUsername === target.username.toLowerCase()),
+              "This login ID is managed by CRM_AUTH_ACCOUNTS and cannot be changed here.",
+            );
+          }
+          if (target.id === user.id) {
+            demand(active, "You cannot deactivate your own account.");
+            demand(role === target.role, "You cannot change your own role.");
+          }
+          if (
+            target.role === "Admin" &&
+            target.active &&
+            (role !== "Admin" || !active)
+          ) {
+            const activeAdmins = allMembers.filter(
+              (m) => m.role === "Admin" && m.active,
+            );
+            demand(
+              activeAdmins.length > 1,
+              "Keep at least one active administrator.",
+            );
+          }
+          await updateMember(target.id, values);
+          id = target.id;
+          message = `${name} updated`;
+          return {
+            actionName: "User updated",
+            detail: `${name} (${username}) · ${role}${active ? "" : " · deactivated"}${password ? " · password reset" : ""}.`,
+          };
+        } else {
+          const created = await createMember({
+            name,
+            username,
+            email,
+            role,
+            color: COLORS[Math.floor(Math.random() * COLORS.length)],
+            title: values.title || "Property advisor",
+            phone: phone || "",
+            serviceAreas: values.serviceAreas || "",
+            active,
+            monthlyTarget: values.monthlyTarget || 0,
+            personalWhatsapp: "",
+            worksheetOptIn: false,
+            passwordHash: values.passwordHash || "",
+          });
+          id = created.id;
+          message = `${name} added as ${role}${password ? "" : " — set a password to enable private sign-in"}`;
+          return {
+            actionName: "User added",
+            detail: `${name} (${username}${email ? `, ${email}` : ""}) added as ${role}${password ? " with sign-in password" : ""}.`,
+          };
+        }
+      });
+      await log(auditEntry.actionName, auditEntry.detail);
     } else if (action === "member.update") {
-      const allMembers = await listMembersRaw();
-      const member = allMembers.find((m) => m.id === num(p.id));
-      demand(member, "Team member not found.");
-      const update: Partial<MemberRow> = {};
-      if (p.role !== undefined) {
-        demand(ROLES.includes(p.role as never), "Choose a valid role.");
-        if (member.id === user.id && p.role !== member.role) {
-          demand(false, "You cannot change your own role.");
-        }
-        if (member.role === "Admin" && p.role !== "Admin") {
-          const activeAdmins = allMembers.filter(
-            (m) => m.role === "Admin" && m.active,
-          );
-          demand(
-            activeAdmins.length > 1,
-            "Keep at least one active administrator in the workspace.",
-          );
-        }
-        update.role = p.role as string;
-      }
-      if (p.active !== undefined) {
-        if (!p.active) {
-          demand(
-            member.id !== user.id,
-            "You cannot deactivate your own account.",
-          );
-          if (member.role === "Admin") {
+      const auditEntry = await withSheetLock("member:add", async () => {
+        invalidateSheetCache("Members");
+        const allMembers = await listMembersRaw();
+        const member = allMembers.find((m) => m.id === num(p.id));
+        demand(member, "Team member not found.");
+        const update: Partial<MemberRow> = {};
+        if (p.role !== undefined) {
+          demand(ROLES.includes(p.role as never), "Choose a valid role.");
+          if (member.id === user.id && p.role !== member.role) {
+            demand(false, "You cannot change your own role.");
+          }
+          if (member.role === "Admin" && member.active && p.role !== "Admin") {
             const activeAdmins = allMembers.filter(
               (m) => m.role === "Admin" && m.active,
             );
@@ -835,22 +864,41 @@ export async function POST(req: NextRequest) {
               "Keep at least one active administrator in the workspace.",
             );
           }
+          update.role = p.role as string;
         }
-        update.active = p.active === true;
-      }
-      if (p.serviceAreas !== undefined) {
-        update.serviceAreas = text(p.serviceAreas, 400);
-      }
-      if (p.phone !== undefined) update.phone = text(p.phone, 30);
-      demand(Object.keys(update).length, "No team changes supplied.");
-      await updateMember(member.id, update);
-      await log(
-        "Team access updated",
-        `${member.name}: ${Object.entries(update)
-          .map(([k, v]) => `${k}=${v}`)
-          .join(", ")}.`,
-      );
-      message = `${member.name} updated`;
+        if (p.active !== undefined) {
+          if (!p.active) {
+            demand(
+              member.id !== user.id,
+              "You cannot deactivate your own account.",
+            );
+            if (member.role === "Admin" && member.active) {
+              const activeAdmins = allMembers.filter(
+                (m) => m.role === "Admin" && m.active,
+              );
+              demand(
+                activeAdmins.length > 1,
+                "Keep at least one active administrator in the workspace.",
+              );
+            }
+          }
+          update.active = p.active === true;
+        }
+        if (p.serviceAreas !== undefined) {
+          update.serviceAreas = text(p.serviceAreas, 400);
+        }
+        if (p.phone !== undefined) update.phone = text(p.phone, 30);
+        demand(Object.keys(update).length, "No team changes supplied.");
+        await updateMember(member.id, update);
+        message = `${member.name} updated`;
+        return {
+          actionName: "Team access updated",
+          detail: `${member.name}: ${Object.entries(update)
+            .map(([k, v]) => `${k}=${v}`)
+            .join(", ")}.`,
+        };
+      });
+      await log(auditEntry.actionName, auditEntry.detail);
     } else if (action === "member.delete") {
       const allMembers = await listMembersRaw();
       const target = allMembers.find((m) => m.id === num(p.id));
@@ -971,6 +1019,7 @@ export async function POST(req: NextRequest) {
       }
 
       const client = await withSheetLock("client:add", async () => {
+        invalidateSheetCache("Clients");
         const allClients = await listClients();
         const duplicate = allClients.find(
           (c) =>
@@ -1092,6 +1141,26 @@ export async function POST(req: NextRequest) {
       message = "Master client updated";
     } else if (action === "client.delete") {
       const client = await findClient(p.id);
+      const [{ invoices }, { quotations }, allTasks, allDealTasks, allLeads] =
+        await Promise.all([
+          listInvoices(),
+          listQuotations(),
+          listTasks(),
+          listDealTasks(),
+          listLeads(),
+        ]);
+      const hasActiveInvoice = invoices.some(
+        (inv) => inv.clientId === client.id && inv.status !== "Cancelled",
+      );
+      const hasActiveQuotation = quotations.some(
+        (q) =>
+          q.clientId === client.id &&
+          !["Cancelled", "Expired"].includes(q.status),
+      );
+      demand(
+        !hasActiveInvoice && !hasActiveQuotation,
+        "Cannot delete client with active quotations or invoices. Delete or cancel them first.",
+      );
       await deleteClient(client.id);
       await Promise.all([
         deleteLoanProfilesByClientId(client.id),
@@ -1099,7 +1168,26 @@ export async function POST(req: NextRequest) {
         deleteVaultDocumentsByClientId(client.id),
         deleteFinanceEventsByClientId(client.id),
       ]);
-      const allLeads = await listLeads();
+      for (const inv of invoices) {
+        if (inv.clientId === client.id) {
+          await updateInvoice(inv.id, { clientId: null });
+        }
+      }
+      for (const q of quotations) {
+        if (q.clientId === client.id) {
+          await deleteQuotation(q.id);
+        }
+      }
+      for (const t of allTasks) {
+        if (t.clientId === client.id) {
+          await deleteTask(t.id);
+        }
+      }
+      for (const d of allDealTasks) {
+        if (d.clientId === client.id) {
+          await updateDealTask(d.id, { clientId: null });
+        }
+      }
       for (const l of allLeads) {
         if (l.clientId === client.id) {
           await updateLead(l.id, { clientId: null });
@@ -1307,15 +1395,24 @@ export async function POST(req: NextRequest) {
       data: await loadWorkspace(user.id),
     });
   } catch (error) {
+    if (isSheetQuotaError(error)) {
+      return NextResponse.json(
+        { error: SHEET_QUOTA_ERROR_MESSAGE },
+        { status: 429 },
+      );
+    }
     return NextResponse.json(
       {
         error:
           error instanceof Error &&
-          !/query:|constraint|insert into|select |postgres/i.test(error.message)
+          !/query:|constraint|insert into|select |postgres|project_number/i.test(
+            error.message,
+          )
             ? error.message
             : "Could not save this change. Please check the details and try again.",
       },
       { status: 400 },
     );
   }
+  });
 }

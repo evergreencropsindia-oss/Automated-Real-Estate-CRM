@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { useCRM } from "./context";
+import LeadTimeline from "./LeadTimeline";
 import { Avatar, Empty, Modal, Select, Source } from "./ui";
 
 export default function LeadProfile({ id }: { id: number }) {
@@ -41,6 +42,7 @@ export default function LeadProfile({ id }: { id: number }) {
     [body, setBody] = useState(""),
     [shift, setShift] = useState<string | null>(null),
     [shiftReason, setShiftReason] = useState(""),
+    [shiftFollowup, setShiftFollowup] = useState(""),
     [confirmDelete, setConfirmDelete] = useState(false);
   if (!lead) return null;
   const owner = data.members.find((m) => m.id === lead.memberId);
@@ -209,7 +211,7 @@ export default function LeadProfile({ id }: { id: number }) {
           )}
         </section>
         <div className="tabs drawer-tabs">
-          {["Overview", "Matches", "Activity"].map((t) => (
+          {["Overview", "Timeline", "Matches", "Activity"].map((t) => (
             <button
               className={tab === t ? "active" : ""}
               key={t}
@@ -351,6 +353,8 @@ export default function LeadProfile({ id }: { id: number }) {
               ))}
               {composer}
             </>
+          ) : tab === "Timeline" ? (
+            <LeadTimeline id={id} />
           ) : tab === "Matches" ? (
             <>
               <div className="profile-section-head">
@@ -495,11 +499,12 @@ export default function LeadProfile({ id }: { id: number }) {
             <label className="field">Why is this lead moving? <em>*</em>
               <textarea autoFocus rows={3} maxLength={600} value={shiftReason} onChange={(e) => setShiftReason(e.target.value)} placeholder="e.g. Requirements confirmed, visit scheduled" />
               <small>{600 - shiftReason.length} characters left · minimum 3</small>
+              {shift !== "Cancelled" && shift !== "Deal closed" && <><span>Next follow-up (optional)</span><input type="datetime-local" aria-label="Next follow-up" className="field-input" value={shiftFollowup} onChange={(e) => setShiftFollowup(e.target.value)} /></>}
             </label>
           </div>
           <div className="modal-footer">
             <button className="btn secondary" onClick={() => setShift(null)}>Cancel</button>
-            <button className="btn primary" disabled={shiftReason.trim().length < 3} onClick={async () => { const r = await act("lead.stage", { id, stage: shift, reason: shiftReason }); if (r.ok) { setShift(null); setShiftReason(""); } }}><ArrowRight size={14} />Move to {shift}</button>
+            <button className="btn primary" disabled={shiftReason.trim().length < 3} onClick={async () => { const r = await act("lead.stage", { id, stage: shift, reason: shiftReason, lostReason: shift === "Cancelled" ? shiftReason : undefined, nextFollowupAt: shiftFollowup ? new Date(shiftFollowup).toISOString() : undefined }); if (r.ok) { setShift(null); setShiftReason(""); setShiftFollowup(""); } }}><ArrowRight size={14} />Move to {shift}</button>
           </div>
         </div>
       </div>

@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import { installMockGoogleSheets } from "./_mock-sheets";
 import { SHEET_SCHEMAS } from "@/lib/sheets-db";
 import { ensureWorkspace, loadWorkspace } from "@/lib/workspace";
+import { withinPeriod } from "@/lib/operations-model";
 import { buildReport } from "@/lib/report-engine";
 import { reportCsv, REPORT_SECTIONS } from "@/lib/report-export";
 import { agreementFor, aging, commissionLines, lineTotals, statusFor, type Agreement, type Invoice } from "@/lib/finance-model";
 
 async function run() {
-  // ---- Pure finance rules -------------------------------------------------
+  // ---- Pure finance & period rules ----------------------------------------
+  const futureSameDayIso = "2026-12-21T12:00:00.000Z";
+  const earlyNow = new Date("2026-12-21T05:00:00.000Z");
+  assert.equal(withinPeriod(futureSameDayIso, "All time", earlyNow), true);
+  assert.equal(withinPeriod(futureSameDayIso, "This month", earlyNow), true);
   const t = lineTotals([{ description: "Advisory", quantity: 2, rate: 50000, gstBps: 1800 }, { description: "Exempt", quantity: 1, rate: 1000, gstBps: 0 }]);
   assert.equal(t.subtotal, 101000); assert.equal(t.taxTotal, 18000); assert.equal(t.total, 119000);
   assert.equal(statusFor(1000, 0, "Issued"), "Issued"); assert.equal(statusFor(1000, 400, "Issued"), "Partially paid"); assert.equal(statusFor(1000, 1000, "Issued"), "Paid"); assert.equal(statusFor(1000, 0, "Cancelled"), "Cancelled");

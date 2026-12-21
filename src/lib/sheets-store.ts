@@ -16,6 +16,7 @@ import {
   deleteRowsWhere,
   ensureSheetTabs,
   getRows,
+  getSheetMetadataGeneration,
   sheetsConfigured,
   updateRowById,
   updateRowByKey,
@@ -63,7 +64,15 @@ export type DealTaskRow = typeof schema.dealTasks.$inferSelect;
 export type WorksheetRow = typeof schema.worksheets.$inferSelect;
 export type WorksheetDeliveryRow =
   typeof schema.worksheetDeliveries.$inferSelect;
-export type ReraProjectRow = typeof schema.reraProjects.$inferSelect;
+export type ReraProjectRow = typeof schema.reraProjects.$inferSelect & {
+  pincode: string;
+  area: string;
+  promoterPhone: string;
+  promoterEmail: string;
+  completionDate: string;
+  totalUnits: string;
+  developerId: number | null;
+};
 export type PartnerProfileRow = typeof schema.partnerProfiles.$inferSelect;
 export type PropertyPhotoMeta = Omit<
   typeof schema.propertyPhotos.$inferSelect,
@@ -1171,6 +1180,13 @@ export function rowToReraProject(
     dataSource: r.data_source || "Configured feed",
     leadId: intOrNull(r.lead_id),
     createdAt: isoVal(r.created_at),
+    pincode: r.pincode || "",
+    area: r.area || "",
+    promoterPhone: r.promoter_phone || "",
+    promoterEmail: r.promoter_email || "",
+    completionDate: r.completion_date || "",
+    totalUnits: r.total_units || "",
+    developerId: intOrNull(r.developer_id),
   };
 }
 
@@ -3607,17 +3623,18 @@ export async function allocateNextInvoiceNumber(at = new Date()): Promise<string
     const cfg = await getInvoiceSettingsFromSheet();
     const { invoices } = await listInvoices();
     const used = new Set(invoices.map((i) => i.number));
-    const wmKey = `${cfg.prefix}:${cfg.separator}:${cfg.yearFormat}:${at.getFullYear()}`;
+    const wmKey = `${process.env.GOOGLE_SPREADSHEET_ID ?? ""}:${getSheetMetadataGeneration()}:${cfg.prefix}:${cfg.separator}:${cfg.yearFormat}:${at.getFullYear()}`;
     const watermark = invoiceNumberWatermark.get(wmKey) ?? 0;
     let seq = Math.max(cfg.nextNumber, watermark + 1);
     let candidate = formatInvoicePattern(cfg, at, seq);
-    for (let i = 0; i < 200; i++) {
-      if (!used.has(candidate)) break;
+    while (used.has(candidate)) {
       seq += 1;
       candidate = formatInvoicePattern(cfg, at, seq);
     }
     invoiceNumberWatermark.set(wmKey, seq);
-    await saveInvoiceSettingsToSheet({ nextNumber: seq + 1 });
+    if (sheetsConfigured()) {
+      await saveInvoiceSettingsToSheet({ nextNumber: seq + 1 });
+    }
     return candidate;
   });
 }
@@ -3626,17 +3643,17 @@ export async function allocateNextSequenceNumber(
   kind: "invoice" | "receipt",
   at = new Date(),
 ): Promise<string> {
+  if (kind === "invoice") {
+    return allocateNextInvoiceNumber(at);
+  }
   return withSheetLock(`seq:${kind}`, async () => {
-    const prefix = `${kind === "invoice" ? "INV" : "RCPT"}-${at.getFullYear()}-`;
-    const existing =
-      kind === "invoice"
-        ? (await listInvoices()).invoices.map((i) => i.number)
-        : (await listReceipts()).map((r) => r.number);
+    const prefix = `RCPT-${at.getFullYear()}-`;
+    const existing = (await listReceipts()).map((r) => r.number);
     const matching = existing
       .filter((n) => n.startsWith(prefix))
       .map((n) => Number(n.slice(prefix.length)))
       .filter((n) => Number.isFinite(n));
-    const wmKey = `${kind}:${prefix}`;
+    const wmKey = `${process.env.GOOGLE_SPREADSHEET_ID ?? ""}:${getSheetMetadataGeneration()}:${kind}:${prefix}`;
     const watermark = sequenceNumberWatermark.get(wmKey) ?? 0;
     let seq = Math.max(matching.length ? Math.max(...matching) : 0, watermark) + 1;
     const used = new Set(existing);
