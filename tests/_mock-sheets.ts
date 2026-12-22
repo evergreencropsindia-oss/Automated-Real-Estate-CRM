@@ -4,7 +4,15 @@ import { resetSheetMetadataCache } from "@/lib/sheets-db";
 type SheetGrid = {
   sheetId: number;
   title: string;
+  columnCount: number;
   rows: string[][];
+};
+
+export type MockFailCall = {
+  method: string;
+  status?: number;
+  code?: number | string;
+  message?: string;
 };
 
 function colLetterToIndex(letters: string): number {
@@ -49,6 +57,7 @@ function parseRange(range: string): {
 
 export type MockSheetStore = {
   tabs: Map<string, SheetGrid>;
+  failNextCalls: MockFailCall[];
   reset: () => void;
   restore: () => void;
   seedTab: (title: string, headers: string[], rows: Record<string, unknown>[]) => void;
@@ -59,11 +68,20 @@ export function installMockGoogleSheets(options?: {
   spreadsheetId?: string;
   serviceEmail?: string;
   privateKey?: string;
+  failNextCalls?: MockFailCall[];
+  retryBaseMs?: number;
 }): MockSheetStore {
   const spreadsheetId = options?.spreadsheetId ?? "mock-sheet-1Ak_-test";
   const serviceEmail =
     options?.serviceEmail ?? `mock-sa-${Date.now()}@test.iam.gserviceaccount.com`;
   const privateKey = options?.privateKey ?? "mock-private-key-not-real";
+
+  const prevRetryBaseMs = process.env.SHEETS_RETRY_BASE_MS;
+  if (options?.retryBaseMs !== undefined) {
+    process.env.SHEETS_RETRY_BASE_MS = String(options.retryBaseMs);
+  } else if (process.env.SHEETS_RETRY_BASE_MS === undefined) {
+    process.env.SHEETS_RETRY_BASE_MS = "1";
+  }
 
   delete process.env.DATABASE_URL;
   process.env.GOOGLE_SPREADSHEET_ID = spreadsheetId;
@@ -72,20 +90,54 @@ export function installMockGoogleSheets(options?: {
   resetSheetMetadataCache();
 
   const tabs = new Map<string, SheetGrid>();
+  const failNextCalls: MockFailCall[] = [...(options?.failNextCalls ?? [])];
   let nextSheetId = 100;
 
-  const ensureTab = (title: string): SheetGrid => {
+  const maybeFail = (method: string) => {
+    const idx = failNextCalls.findIndex((f) => f.method === method || f.method === "*");
+    if (idx === -1) return;
+    const [spec] = failNextCalls.splice(idx, 1);
+    throw Object.assign(
+      new Error(
+        spec.message ??
+          `Mock Google Sheets error (${spec.status ?? spec.code ?? 500}) on ${method}`,
+      ),
+      {
+        status: spec.status,
+        code: spec.code ?? spec.status,
+      },
+    );
+  };
+
+  const ensureTab = (title: string, columnCount = 26): SheetGrid => {
     let grid = tabs.get(title);
     if (!grid) {
-      grid = { sheetId: nextSheetId++, title, rows: [] };
+      grid = { sheetId: nextSheetId++, title, columnCount, rows: [] };
       tabs.set(title, grid);
     }
     return grid;
   };
 
+  const assertColWithinGrid = (grid: SheetGrid, colIndex: number, range: string) => {
+    if (colIndex >= grid.columnCount) {
+      throw new Error(
+        `Range exceeds grid limits. Max columns: ${grid.columnCount}, requested col index: ${colIndex} (${range})`,
+      );
+    }
+  };
+
   const writeMatrix = (range: string, values: unknown[][]) => {
     const parsed = parseRange(range);
     const grid = ensureTab(parsed.tab);
+    if (parsed.colEnd !== undefined) {
+      assertColWithinGrid(grid, parsed.colEnd, range);
+    }
+    for (let r = 0; r < values.length; r++) {
+      const src = values[r] ?? [];
+      for (let c = 0; c < src.length; c++) {
+        assertColWithinGrid(grid, parsed.colStart + c, range);
+      }
+    }
     for (let r = 0; r < values.length; r++) {
       const targetRow = parsed.rowStart + r;
       while (grid.rows.length <= targetRow) grid.rows.push([]);
@@ -121,19 +173,36 @@ export function installMockGoogleSheets(options?: {
 
   const fakeSheetsClient = {
     spreadsheets: {
-      get: async () => ({
-        data: {
-          sheets: Array.from(tabs.values()).map((t) => ({
-            properties: { sheetId: t.sheetId, title: t.title },
-          })),
-        },
-      }),
+      get: async () => {
+        maybeFail("spreadsheets.get");
+        return {
+          data: {
+            sheets: Array.from(tabs.values()).map((t) => ({
+              properties: {
+                sheetId: t.sheetId,
+                title: t.title,
+                gridProperties: { columnCount: t.columnCount },
+              },
+            })),
+          },
+        };
+      },
       batchUpdate: async ({
         requestBody,
       }: {
         requestBody: {
           requests: Array<{
-            addSheet?: { properties: { title: string } };
+            addSheet?: {
+              properties: {
+                title: string;
+                gridProperties?: { columnCount?: number };
+              };
+            };
+            appendDimension?: {
+              sheetId: number;
+              dimension: string;
+              length: number;
+            };
             deleteDimension?: {
               range: {
                 sheetId: number;
@@ -145,17 +214,43 @@ export function installMockGoogleSheets(options?: {
           }>;
         };
       }) => {
+        maybeFail("spreadsheets.batchUpdate");
         const replies: Array<{
-          addSheet?: { properties: { sheetId: number; title: string } };
+          addSheet?: {
+            properties: {
+              sheetId: number;
+              title: string;
+              gridProperties: { columnCount: number };
+            };
+          };
         }> = [];
         for (const req of requestBody.requests ?? []) {
           if (req.addSheet) {
-            const grid = ensureTab(req.addSheet.properties.title);
+            const requestedCols = req.addSheet.properties.gridProperties?.columnCount;
+            const grid = ensureTab(
+              req.addSheet.properties.title,
+              typeof requestedCols === "number" && requestedCols > 0
+                ? requestedCols
+                : 26,
+            );
             replies.push({
               addSheet: {
-                properties: { sheetId: grid.sheetId, title: grid.title },
+                properties: {
+                  sheetId: grid.sheetId,
+                  title: grid.title,
+                  gridProperties: { columnCount: grid.columnCount },
+                },
               },
             });
+          } else if (req.appendDimension) {
+            const { sheetId, dimension, length } = req.appendDimension;
+            const grid = Array.from(tabs.values()).find(
+              (t) => t.sheetId === sheetId,
+            );
+            if (grid && dimension === "COLUMNS" && typeof length === "number" && length > 0) {
+              grid.columnCount += length;
+            }
+            replies.push({});
           } else if (req.deleteDimension) {
             const { sheetId, startIndex, endIndex } = req.deleteDimension.range;
             const grid = Array.from(tabs.values()).find(
@@ -170,17 +265,23 @@ export function installMockGoogleSheets(options?: {
         return { data: { replies } };
       },
       values: {
-        get: async ({ range }: { range: string }) => ({
-          data: { values: readMatrix(range) },
-        }),
-        batchGet: async ({ ranges }: { ranges: string[] }) => ({
-          data: {
-            valueRanges: ranges.map((range) => ({
-              range,
-              values: readMatrix(range),
-            })),
-          },
-        }),
+        get: async ({ range }: { range: string }) => {
+          maybeFail("values.get");
+          return {
+            data: { values: readMatrix(range) },
+          };
+        },
+        batchGet: async ({ ranges }: { ranges: string[] }) => {
+          maybeFail("values.batchGet");
+          return {
+            data: {
+              valueRanges: ranges.map((range) => ({
+                range,
+                values: readMatrix(range),
+              })),
+            },
+          };
+        },
         append: async ({
           range,
           requestBody,
@@ -188,9 +289,13 @@ export function installMockGoogleSheets(options?: {
           range: string;
           requestBody: { values: unknown[][] };
         }) => {
+          maybeFail("values.append");
           const parsed = parseRange(range);
           const grid = ensureTab(parsed.tab);
           for (const row of requestBody.values ?? []) {
+            if (row.length > 0) {
+              assertColWithinGrid(grid, parsed.colStart + row.length - 1, range);
+            }
             grid.rows.push(
               row.map((c) => (c !== undefined && c !== null ? String(c) : "")),
             );
@@ -204,6 +309,7 @@ export function installMockGoogleSheets(options?: {
           range: string;
           requestBody: { values: unknown[][] };
         }) => {
+          maybeFail("values.update");
           writeMatrix(range, requestBody.values ?? []);
           return { data: {} };
         },
@@ -212,6 +318,7 @@ export function installMockGoogleSheets(options?: {
         }: {
           requestBody: { data: Array<{ range: string; values: unknown[][] }> };
         }) => {
+          maybeFail("values.batchUpdate");
           for (const item of requestBody.data ?? []) {
             writeMatrix(item.range, item.values ?? []);
           }
@@ -227,17 +334,22 @@ export function installMockGoogleSheets(options?: {
 
   return {
     tabs,
+    failNextCalls,
     reset: () => {
       tabs.clear();
+      failNextCalls.length = 0;
       nextSheetId = 100;
       resetSheetMetadataCache();
     },
     restore: () => {
       (google as unknown as { sheets: unknown }).sheets = originalSheets;
+      if (prevRetryBaseMs === undefined) delete process.env.SHEETS_RETRY_BASE_MS;
+      else process.env.SHEETS_RETRY_BASE_MS = prevRetryBaseMs;
       resetSheetMetadataCache();
     },
     seedTab: (title, headers, rows) => {
-      const grid = ensureTab(title);
+      const grid = ensureTab(title, Math.max(26, headers.length));
+      grid.columnCount = Math.max(grid.columnCount, 26, headers.length);
       grid.rows = [
         [...headers],
         ...rows.map((r) =>

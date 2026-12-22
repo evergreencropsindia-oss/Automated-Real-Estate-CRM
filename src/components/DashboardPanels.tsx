@@ -2,10 +2,17 @@
 import { useMemo } from "react";
 import {
   AlertTriangle, ArrowRight, ArrowUpRight, BadgeCheck, Building2, CircleDollarSign,
-  Clock3, HandCoins, Handshake, Layers3, ReceiptIndianRupee, Store, TrendingUp, Wallet,
+  Clock3, HandCoins, Handshake, Layers3, PauseCircle, ReceiptIndianRupee, Store, TrendingUp, Wallet,
 } from "lucide-react";
-import { money, periodStart } from "@/lib/model";
-import { STAGES, STAGE_PROBABILITY } from "@/lib/model";
+import {
+  ACTIVE_BUYER_STAGES,
+  STAGE_PROBABILITY,
+  isVisitOrBeyond,
+  money,
+  normalizeStage,
+  periodStart,
+  stageLabel,
+} from "@/lib/model";
 import { aging, commissionLines, daysOverdue, outstanding } from "@/lib/finance-model";
 import { useCRM } from "./context";
 import { Avatar, Empty } from "./ui";
@@ -38,7 +45,14 @@ export function FinancePanels() {
   const overdue = open.filter((i) => daysOverdue(i, now) > 0);
   const outstandingTotal = invoices.reduce((n, i) => n + outstanding(i), 0);
   const buckets = aging(invoices, now);
-  const lines = commissionLines({ quotations: data.operations.quotations, properties: data.properties, agreements: data.operations.commissionAgreements, invoices: data.operations.invoices });
+  const lines = commissionLines({
+    quotations: data.operations.quotations,
+    properties: data.properties,
+    agreements: data.operations.commissionAgreements,
+    invoices: data.operations.invoices,
+    units: data.operations.units,
+    leads: data.leads,
+  });
   const earned = lines.filter((l) => l.agreement).reduce((n, l) => n + l.total, 0);
   const receivedComm = lines.filter((l) => l.status === "Received").reduce((n, l) => n + l.total, 0);
   const unbilled = lines.filter((l) => l.status === "Accrued").reduce((n, l) => n + l.total, 0);
@@ -129,18 +143,21 @@ export function SalesPanels() {
   const now = new Date(data.now);
   const monthStart = +periodStart("This month", now);
   const leads = data.leads;
-  const monthLeads = leads.filter((l) => Date.parse(l.createdAt) >= monthStart);
-  const open = leads.filter((l) => !["Deal closed", "Cancelled"].includes(l.stage));
-  const closed = leads.filter((l) => l.stage === "Deal closed");
-  const cancelled = leads.filter((l) => l.stage === "Cancelled");
+  const open = leads.filter((l) => !["Deal closed", "Cancelled", "On hold"].includes(normalizeStage(l.stage)));
+  const onHold = leads.filter((l) => normalizeStage(l.stage) === "On hold");
+  const closed = leads.filter((l) => normalizeStage(l.stage) === "Deal closed");
+  const cancelled = leads.filter((l) => normalizeStage(l.stage) === "Cancelled");
   const bookings = data.operations.quotations.filter((q) => ["Accepted", "Invoiced"].includes(q.status));
   const monthBookings = bookings.filter((q) => Date.parse(q.updatedAt || q.createdAt) >= monthStart);
   const saleValue = bookings.reduce((n, q) => n + q.propertyValue, 0);
-  const PROB = STAGE_PROBABILITY;
-  const weighted = open.reduce((n, l) => n + Math.round((l.budget * (PROB[l.stage] || 0)) / 100), 0);
-  const maxStage = Math.max(1, ...STAGES.map((s) => leads.filter((l) => l.stage === s).length));
+  const weighted = open.reduce(
+    (n, l) => n + Math.round((l.budget * (STAGE_PROBABILITY[normalizeStage(l.stage)] || 0)) / 100),
+    0,
+  );
+  const maxStage = Math.max(1, ...ACTIVE_BUYER_STAGES.map((s) => leads.filter((l) => normalizeStage(l.stage) === s).length));
   const visits = data.visits.filter((v) => v.status !== "Cancelled");
   const visitsDone = visits.filter((v) => v.status === "Completed").length;
+  const visitReached = leads.filter((l) => isVisitOrBeyond(l.stage)).length;
   const conv = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
   const recentBookings = [...bookings].sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt)).slice(0, 4);
   return (
@@ -156,11 +173,11 @@ export function SalesPanels() {
           <div><small>Lead → close</small><b>{conv(closed.length, leads.length)}%</b><span>{closed.length} closed of {leads.length}</span></div>
         </div>
         <div className="dash-funnel">
-          {STAGES.map((s) => {
-            const n = leads.filter((l) => l.stage === s).length;
+          {ACTIVE_BUYER_STAGES.map((s) => {
+            const n = leads.filter((l) => normalizeStage(l.stage) === s).length;
             return (
-              <div className={`dash-funnel-row ${s === "Cancelled" ? "lost" : ""}`} key={s}>
-                <span>{s}</span>
+              <div className="dash-funnel-row" key={s}>
+                <span>{stageLabel(s)}</span>
                 <div><i style={{ width: `${(n / maxStage) * 100}%` }} /></div>
                 <b>{n}</b>
               </div>
@@ -169,8 +186,9 @@ export function SalesPanels() {
         </div>
         <div className="dash-sales-foot">
           <span><TrendingUp size={13} />Weighted pipeline <b>{m(weighted)}</b></span>
-          <span><Clock3 size={13} />Visit → close <b>{conv(closed.length, visitsDone || closed.length)}%</b></span>
-          <span className={cancelled.length ? "warn" : ""}><AlertTriangle size={13} />Cancelled <b>{cancelled.length}</b></span>
+          <span><Clock3 size={13} />Visit → close <b>{conv(closed.length, visitReached || visitsDone || closed.length)}%</b></span>
+          <span><PauseCircle size={13} />On hold <b>{onHold.length}</b></span>
+          <span className={cancelled.length ? "warn" : ""}><AlertTriangle size={13} />{stageLabel("Cancelled")} <b>{cancelled.length}</b></span>
         </div>
         <button className="dash-fin-link" onClick={() => go("Sales pipeline")}><Layers3 size={13} />Open the pipeline<ArrowRight size={12} /></button>
       </section>

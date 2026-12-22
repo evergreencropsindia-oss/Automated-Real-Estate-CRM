@@ -31,6 +31,7 @@ export function DocumentChecklist({
   lenderId?: number;
 }) {
   const { data, open } = useCRM();
+  const nowMs = Date.parse(data.now);
   const docs = data.finance.documents.filter((d) => d.clientId === clientId);
   const lender = data.finance.lenders.find((l) => l.id === lenderId);
   const ready = docReadiness(profile, docs, lender);
@@ -56,7 +57,7 @@ export function DocumentChecklist({
         {ready.items.map((item) => {
           const expired =
             !!item.document?.expiresAt &&
-            Date.parse(item.document.expiresAt) <= Date.now();
+            Date.parse(item.document.expiresAt) <= nowMs;
           return (
             <div
               className={`doc-check-item ${item.ready ? "complete" : ""}`}
@@ -113,6 +114,7 @@ export function DocumentChecklist({
 }
 export function DocumentTable({ clientId }: { clientId?: number }) {
   const { data, open, notify } = useCRM();
+  const nowMs = Date.parse(data.now);
   const [tab, setTab] = useState("All documents"),
     [q, setQ] = useState(""),
     [client, setClient] = useState(""),
@@ -224,7 +226,7 @@ export function DocumentTable({ clientId }: { clientId?: number }) {
             {docs.slice(safe * pageSize, (safe + 1) * pageSize).map((doc) => {
               const c = data.clients.find((c) => c.id === doc.clientId);
               const expired =
-                !!doc.expiresAt && Date.parse(doc.expiresAt) < Date.now();
+                !!doc.expiresAt && Date.parse(doc.expiresAt) < nowMs;
               return (
                 <tr key={doc.id}>
                   <td>
@@ -347,11 +349,12 @@ export function DocumentTable({ clientId }: { clientId?: number }) {
 }
 export default function DocumentVaultPage() {
   const { data, open, go } = useCRM();
+  const nowMs = Date.parse(data.now);
   const docs = data.finance.documents,
     verified = docs.filter(
       (d) =>
         d.status === "Verified" &&
-        (!d.expiresAt || Date.parse(d.expiresAt) > Date.now()),
+        (!d.expiresAt || Date.parse(d.expiresAt) > nowMs),
     ).length;
   return (
     <div className="page-enter">

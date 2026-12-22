@@ -17,5 +17,67 @@
 .timeline-feed li>span{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:#edf5e9;flex:none}
 .timeline-feed small{display:block;color:#6b7f66}
 .timeline-feed p{margin:2px 0 0}
-.import-summary{border:1px solid #dce5d8;border-radius:10px;padding:10px 12px;margin-top:10px}
-.import-issues{margin:8px 0 0;padding-left:18px;font-size:12px}
+.import-summary{border:1px solid #dce5d8;border-radius:10px;padding:14px 16px;margin-top:14px;background:#fbfdf8}
+.import-issues{margin:8px 0 0;padding-left:18px;font-size:12px;color:#725d4c}
+
+/* T5: MahaRERA filter bar, pagination, dry-run preview & import summary */
+.rera-filter-bar{flex-wrap:wrap;gap:8px}
+.rera-controls .field-input{height:30px;padding:4px 10px;border:1px solid #dce2dc;border-radius:7px;background:#fff;font-size:11px;color:#465048;box-shadow:0 1px 2px #24382804;outline:none}
+.rera-controls .field-input:focus{border-color:#93b689;box-shadow:0 0 0 2px #e6f2e0}
+.rera-filter-input{min-width:145px;flex:1 1 155px;max-width:210px}
+.rera-pin-input{width:110px}
+.rera-phone-toggle{padding:5px 10px;border:1px solid #dce2dc;border-radius:7px;background:#fff;min-height:30px;align-items:center;cursor:pointer;white-space:nowrap}
+.rera-inline-error{margin:0 18px 12px}
+.rera-check-col{width:34px;text-align:center}
+.rera-check-col input{width:14px;height:14px;accent-color:var(--green,#167a54);cursor:pointer}
+.rera-contact-cell{display:flex;flex-direction:column;gap:3px}
+.rera-contact-links{display:flex;flex-wrap:wrap;gap:6px}
+.rera-email-link{display:inline-flex;align-items:center;gap:4px;font-size:9.5px;color:#6c8266;word-break:break-all}
+.rera-email-link:hover{text-decoration:underline}
+.rera-pagination{background:#fcfdf9}
+
+.rera-import-panel{margin-top:18px}
+.rera-import-body{padding:0 18px 6px}
+.rera-import-controls{margin-bottom:10px;flex-wrap:wrap}
+.rera-import-toggles{display:flex;flex-wrap:wrap;gap:16px;margin-bottom:10px}
+.rera-import-toggles .checkbox-label{align-items:center;cursor:pointer}
+
+.rera-preview-box{border:1px solid #dce8d3;border-radius:10px;padding:14px 16px;background:#f8fbf4;margin-top:12px}
+.rera-preview-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
+.rera-preview-head h3{font-size:13px;font-weight:600;color:#4f6f46;margin:0}
+.rera-preview-head p{font-size:10.5px;color:#788c71;margin-top:3px}
+.rera-mapping-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;margin-bottom:12px}
+.rera-map-pill{display:flex;flex-direction:column;gap:2px;padding:7px 9px;border:1px solid #e5ecdc;border-radius:7px;background:#fff}
+.rera-map-pill.mapped{border-color:#c6dcc0;background:#f2f8ec}
+.rera-map-pill small{font-size:8.8px;color:#899b80}
+.rera-map-pill b{font-size:10px;font-weight:580;color:#516d47;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rera-preview-table-wrap{border:1px solid #e4ecda;border-radius:8px;background:#fff;margin-bottom:12px}
+.rera-preview-table th,.rera-preview-table td{font-size:10px;padding:7px 10px;white-space:nowrap;max-width:210px;overflow:hidden;text-overflow:ellipsis}
+.rera-preview-issues{margin-bottom:12px;padding:10px 12px;border:1px solid #ecdbce;border-radius:8px;background:#fff8f2;font-size:10.5px;color:#8e583d}
+.rera-preview-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+
+.import-summary-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px}
+.import-summary-head h3{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:#4f6f46;margin:0}
+.import-summary-head code{font-size:10px;background:#eef5e6;padding:2px 5px;border-radius:4px;color:#58784e}
+.import-summary-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.import-summary-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+.import-summary-grid>div{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border:1px solid #e4ecdb;border-radius:8px;background:#fff}
+.import-summary-grid small{font-size:9px;text-transform:uppercase;letter-spacing:.4px;color:#8a9b80}
+.import-summary-grid b{font-size:18px;font-weight:610;color:#4f6f46}
+.import-summary-note{font-size:10px;margin-top:8px}
+.import-errors-table-wrap{margin-top:12px;border:1px solid #e7e1d5;border-radius:8px;background:#fff;max-height:280px;overflow:auto}
+.import-errors-table td,.import-errors-table th{font-size:10px;padding:7px 10px}
+.import-issue-values{max-width:280px;word-break:break-word}
+.rera-import-history{margin-top:16px}
+.rera-import-history h3{font-size:12.5px;font-weight:600;color:#5c7652;margin-bottom:8px}
+
+@media(max-width:1020px){
+  .import-summary-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:640px){
+  .rera-filter-input,.rera-pin-input{width:100%;max-width:none;flex:1 1 100%}
+  .rera-phone-toggle{width:100%}
+  .rera-import-body{padding:0 14px 6px}
+  .import-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .rera-pagination{flex-direction:column;align-items:flex-start;gap:8px}
+}

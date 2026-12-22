@@ -1,5 +1,5 @@
 import { MAHARASHTRA_LOCATIONS } from "./operations-model";
-import { upsertIntegration, upsertReraProjects } from "./sheets-store";
+import { batchUpsertReraProjects, upsertIntegration } from "./sheets-store";
 
 export type ReraRecord = {
   registrationNumber: string;
@@ -141,7 +141,7 @@ export async function upsertProjects(records: ReraRecord[]) {
         (l) => l.toLowerCase() === record.district!.toLowerCase(),
       ),
   );
-  const { inserted, updated } = await upsertReraProjects(valid);
+  const { inserted, updated } = await batchUpsertReraProjects(valid);
   await upsertIntegration(
     "RERA Maharashtra",
     "Connected",

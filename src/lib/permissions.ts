@@ -1,6 +1,32 @@
-import type { permissions } from "@/db/schema";
-
-export type Permission = typeof permissions.$inferSelect;
+export interface Permission {
+  role: string;
+  viewAllClients: boolean;
+  assignClients: boolean;
+  exportData: boolean;
+  manageInventory: boolean;
+  bookVisits: boolean;
+  messageClients: boolean;
+  closeDeals: boolean;
+  viewFinancials: boolean;
+  manageTeam: boolean;
+  manageSettings: boolean;
+  manageBusiness: boolean;
+  manageAccess: boolean;
+  viewLoans: boolean;
+  manageLoans: boolean;
+  manageLenders: boolean;
+  viewVault: boolean;
+  uploadDocuments: boolean;
+  reviewDocuments: boolean;
+  manageBilling: boolean;
+  manageTasks: boolean;
+  sendWorksheet: boolean;
+  manageRera: boolean;
+  managePartnerProfile: boolean;
+  viewReports: boolean;
+  manageCommission: boolean;
+  deleteFinance: boolean;
+}
 export const ROLES = ["Admin", "Staff", "Channel Partner"] as const;
 export type Role = (typeof ROLES)[number];
 

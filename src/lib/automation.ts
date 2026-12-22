@@ -1,6 +1,6 @@
 import { getBusiness, linkClientForLead, nextOwner } from "./business";
 import { openDealTask } from "./deal-task";
-import { COLORS, DAY, due, matches, money, type Lead } from "./model";
+import { COLORS, DAY, due, matches, money, normalizeStage, type Lead } from "./model";
 import { sheetsConfigured, updateRowById } from "./sheets-db";
 import {
   createActivity,
@@ -8,9 +8,11 @@ import {
   createLeadIfNew,
   findMemberById,
   getSettings,
+  listFollowUps,
   listLeads,
   listMembersRaw,
   listProperties,
+  updateFollowUp,
   updateLead,
 } from "./sheets-store";
 import { ensureWorkspace } from "./workspace";
@@ -222,25 +224,146 @@ export async function followupLead(
   return status;
 }
 
-export async function runFollowups(): Promise<{ processed: number }> {
-  if (!sheetsConfigured()) return { processed: 0 };
+export async function runScheduledFollowupReminders(
+  now = new Date(),
+): Promise<{ reminded: number; missed: number }> {
+  if (!sheetsConfigured()) return { reminded: 0, missed: 0 };
+  const [followUps, leads, members] = await Promise.all([
+    listFollowUps(),
+    listLeads(),
+    listMembersRaw(),
+  ]);
+  const leadById = new Map(leads.map((l) => [l.id, l]));
+  const memberById = new Map(members.map((m) => [m.id, m]));
+  let reminded = 0;
+  let missed = 0;
+  const nowMs = +now;
+
+  for (const f of followUps) {
+    if (f.status !== "Scheduled" && f.status !== "Snoozed") continue;
+    const effectiveAt =
+      f.status === "Snoozed" && f.snoozedUntil
+        ? f.snoozedUntil
+        : f.snoozedUntil || f.scheduledAt;
+    const effectiveMs = Date.parse(effectiveAt);
+    if (!Number.isFinite(effectiveMs)) continue;
+
+    if (effectiveMs < nowMs - DAY) {
+      await updateFollowUp(f.id, { status: "Missed" });
+      missed++;
+      continue;
+    }
+
+    const remindBeforeMs = Math.max(0, f.remindBeforeMins ?? 15) * 60_000;
+    if (effectiveMs - remindBeforeMs <= nowMs) {
+      const lead = leadById.get(f.leadId);
+      if (!lead) continue;
+      const dedupeKey = `rem:${f.id}:${effectiveAt}`;
+      const created = await createActivityIfNew({
+        leadId: lead.id,
+        clientId: lead.clientId,
+        memberId: f.assigneeId ?? lead.memberId,
+        kind: "followup",
+        body: `Follow-up reminder: ${f.kind} — ${f.title} (${effectiveAt})`,
+        status: "Reminder",
+        externalId: dedupeKey,
+      });
+      if (!created) continue;
+      reminded++;
+
+      const withinSession =
+        !!lead.lastInboundAt && nowMs - Date.parse(lead.lastInboundAt) < DAY;
+      if (
+        f.kind === "WhatsApp" &&
+        !lead.demo &&
+        lead.consent &&
+        lead.phone &&
+        (process.env.WHATSAPP_FOLLOWUP_TEMPLATE || withinSession)
+      ) {
+        await sendWhatsApp(
+          lead,
+          `Hi ${lead.name.split(" ")[0]}, reminder regarding: ${f.title}.`,
+          "followup",
+          `rem-wa:${f.id}:${effectiveAt}`,
+          process.env.WHATSAPP_FOLLOWUP_TEMPLATE,
+        );
+      }
+
+      const assignee = memberById.get(f.assigneeId ?? lead.memberId);
+      if (
+        assignee?.personalWhatsapp &&
+        assignee.worksheetOptIn &&
+        process.env.WHATSAPP_TOKEN &&
+        process.env.WHATSAPP_PHONE_ID &&
+        process.env.WHATSAPP_FOLLOWUP_TEMPLATE
+      ) {
+        const phone = assignee.personalWhatsapp.replace(/\D/g, "");
+        if (/^\d{8,16}$/.test(phone)) {
+          try {
+            await fetch(
+              `https://graph.facebook.com/${graphVersion()}/${process.env.WHATSAPP_PHONE_ID}/messages`,
+              {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  messaging_product: "whatsapp",
+                  to: phone,
+                  type: "template",
+                  template: {
+                    name: process.env.WHATSAPP_FOLLOWUP_TEMPLATE,
+                    language: {
+                      code: process.env.WHATSAPP_TEMPLATE_LANGUAGE || "en_US",
+                    },
+                    components: [
+                      {
+                        type: "body",
+                        parameters: [{ type: "text", text: assignee.name.split(" ")[0] }],
+                      },
+                    ],
+                  },
+                }),
+                signal: AbortSignal.timeout(15000),
+              },
+            );
+          } catch {
+            // Advisor reminder is best-effort
+          }
+        }
+      }
+    }
+  }
+
+  return { reminded, missed };
+}
+
+export async function runFollowups(): Promise<{
+  processed: number;
+  reminded: number;
+  missed: number;
+}> {
+  if (!sheetsConfigured()) return { processed: 0, reminded: 0, missed: 0 };
   await ensureWorkspace();
   const prefs = await getSettings();
-  if (!prefs.followup) return { processed: 0 };
-  const candidates = (await listLeads()).filter(
-    (l) =>
-      l.consent &&
-      !l.demo &&
-      !["Deal closed", "Cancelled"].includes(l.stage),
-  );
   let processed = 0;
-  for (const lead of candidates
-    .filter((l) => due(l, prefs.followupDays))
-    .slice(0, 40)) {
-    await followupLead(lead);
-    processed++;
+  if (prefs.followup) {
+    const candidates = (await listLeads()).filter(
+      (l) =>
+        l.consent &&
+        !l.demo &&
+        !["Deal closed", "Cancelled", "On hold"].includes(normalizeStage(l.stage)),
+    );
+    for (const lead of candidates
+      .filter((l) => due(l, prefs.followupDays))
+      .slice(0, 40)) {
+      await followupLead(lead);
+      processed++;
+    }
   }
-  return { processed };
+  const reminders = await runScheduledFollowupReminders();
+  return { processed, ...reminders };
 }
 
 export async function capture(input: {

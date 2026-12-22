@@ -3,6 +3,8 @@ import {
   DAY,
   SOURCES,
   SOURCE_COLORS,
+  isVisitOrBeyond,
+  normalizeStage,
   periodStart,
   relativeDay,
   timeLabel,
@@ -313,8 +315,16 @@ function Sources({ leads }: { leads: Lead[] }) {
   );
   const other = leads.length - share.reduce((n, s) => n + s.count, 0);
   if (other) share.push({ source: "Other", count: other, color: "#91a5b8" });
-  let offset = 0;
   const circumference = Math.PI * 2 * 57;
+  const segments = share.reduce<
+    Array<{ source: string; color: string; count: number; len: number; offset: number }>
+  >((acc, s) => {
+    const len = (s.count / Math.max(1, leads.length)) * circumference;
+    const prev = acc[acc.length - 1];
+    const offset = prev ? prev.offset + prev.len : 0;
+    acc.push({ ...s, len, offset });
+    return acc;
+  }, []);
   return (
     <section className="panel sources-panel">
       <div className="panel-head">
@@ -345,11 +355,8 @@ function Sources({ leads }: { leads: Lead[] }) {
             stroke="#ecf1ee"
             strokeWidth="21"
           />
-          {share.map((s) => {
-            const len = (s.count / Math.max(1, leads.length)) * circumference;
-            const off = offset;
-            offset += len;
-            return s.count > 0 ? (
+          {segments.map((s) =>
+            s.count > 0 ? (
               <circle
                 key={s.source}
                 cx="76"
@@ -358,12 +365,12 @@ function Sources({ leads }: { leads: Lead[] }) {
                 fill="none"
                 stroke={s.color}
                 strokeWidth="21"
-                strokeDasharray={`${Math.max(0, len - 3)} ${circumference - Math.max(0, len - 3)}`}
-                strokeDashoffset={-off}
+                strokeDasharray={`${Math.max(0, s.len - 3)} ${circumference - Math.max(0, s.len - 3)}`}
+                strokeDashoffset={-s.offset}
                 transform="rotate(-90 76 76)"
               />
-            ) : null;
-          })}
+            ) : null,
+          )}
         </svg>
         <div className="donut-label">
           <strong>{leads.length.toLocaleString()}</strong>
@@ -477,10 +484,10 @@ export default function Dashboard() {
     i === 0
       ? ls.length
       : i === 1
-        ? ls.filter((l) => l.stage !== "New").length
+        ? ls.filter((l) => !["New", "Cancelled"].includes(normalizeStage(l.stage))).length
         : i === 2
-          ? ls.filter((l) => l.stage === "Site visit").length
-          : ls.filter((l) => l.stage === "Deal closed").length;
+          ? ls.filter((l) => isVisitOrBeyond(l.stage)).length
+          : ls.filter((l) => normalizeStage(l.stage) === "Deal closed").length;
   const cards = [
     { title: "Total leads", Icon: UsersRound, tint: "mint", color: "#379e7a" },
     { title: "Qualified leads", Icon: Target, tint: "lilac", color: "#aa89ce" },
@@ -670,7 +677,7 @@ export default function Dashboard() {
                       <Source source={l.source} />
                     </td>
                     <td>
-                      <Stage stage={l.stage} />
+                      <Stage stage={normalizeStage(l.stage)} />
                     </td>
                     <td>
                       <ArrowUpRight className="row-arrow" size={14} />

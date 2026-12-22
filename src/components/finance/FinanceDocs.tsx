@@ -193,19 +193,76 @@ export function InvoiceView({ id, onClose, onEdit, onReceipt }: { id: number; on
 export function CommissionInvoiceDialog({ developerId, onClose }: { developerId?: number; onClose: () => void }) {
   const { data, act, busy } = useCRM();
   const [dev, setDev] = useState(String(developerId || data.operations.developers[0]?.id || ""));
-  const lines = useMemo(() => commissionLines({ quotations: data.operations.quotations, properties: data.properties, agreements: data.operations.commissionAgreements, invoices: data.operations.invoices }).filter((l) => l.developerId === Number(dev) && l.status === "Accrued"), [data, dev]);
+  const allDevLines = useMemo(
+    () =>
+      commissionLines({
+        quotations: data.operations.quotations,
+        properties: data.properties,
+        agreements: data.operations.commissionAgreements,
+        invoices: data.operations.invoices,
+        units: data.operations.units,
+        leads: data.leads,
+      }).filter((l) => l.developerId === Number(dev)),
+    [data, dev],
+  );
+  const lines = useMemo(() => allDevLines.filter((l) => l.status === "Accrued"), [allDevLines]);
+  const pendingLines = useMemo(() => allDevLines.filter((l) => l.status === "Pending milestone"), [allDevLines]);
   const [picked, setPicked] = useState<number[]>([]);
   const chosen = lines.filter((l) => picked.includes(l.quote.id));
   const [error, setError] = useState("");
   return (
-    <Modal title="Raise a commission invoice" subtitle="Bill a developer partner for units sold, at the agreed commission terms." onClose={onClose} wide>
+    <Modal title="Raise a commission invoice" subtitle="Bill a developer partner for eligible units sold, at the agreed commission terms." onClose={onClose} wide>
       <div className="modal-body form-body">
         <label className="field">Developer partner<select value={dev} onChange={(e) => { setDev(e.target.value); setPicked([]); }}>{data.operations.developers.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
         <div className="commission-pick-list">
-          {lines.map((l) => { const c = data.clients.find((x) => x.id === l.quote.clientId); return <label key={l.quote.id} className={picked.includes(l.quote.id) ? "picked" : ""}><input type="checkbox" checked={picked.includes(l.quote.id)} onChange={(e) => setPicked(e.target.checked ? [...picked, l.quote.id] : picked.filter((x) => x !== l.quote.id))} /><span><b>{l.property.projectName || l.property.name}</b><small>{l.quote.reference} · {c?.name} · sale value {inr(l.saleValue)}</small></span><span className="pick-rate">{(l.rateBps / 100).toFixed(2)}%<small>{l.agreement?.payoutTrigger}</small></span><strong>{inr(l.commission)}</strong></label>; })}
-          {!lines.length && <p className="empty-inline">No accrued, un-invoiced bookings for this developer. Accepted sales covered by an active agreement appear here.</p>}
+          {lines.map((l) => {
+            const c = data.clients.find((x) => x.id === l.quote.clientId);
+            const rateLabel = l.agreement?.commissionType === "Flat" ? "Flat" : `${(l.rateBps / 100).toFixed(2)}%`;
+            return (
+              <label key={l.quote.id} className={picked.includes(l.quote.id) ? "picked" : ""}>
+                <input
+                  type="checkbox"
+                  checked={picked.includes(l.quote.id)}
+                  onChange={(e) => setPicked(e.target.checked ? [...picked, l.quote.id] : picked.filter((x) => x !== l.quote.id))}
+                />
+                <span>
+                  <b>
+                    {l.property.projectName || l.property.name}
+                    {l.unitNumber ? ` · Unit ${l.unitNumber}` : ""}
+                  </b>
+                  <small>
+                    {l.quote.reference}
+                    {c?.name ? ` · ${c.name}` : ""} · sale value {inr(l.saleValue)}
+                  </small>
+                  <small style={{ color: "#5f7d53" }}>
+                    TDS {inr(l.tds)} · Net receivable {inr(l.netReceivable)}
+                  </small>
+                </span>
+                <span className="pick-rate">
+                  {rateLabel}
+                  <small style={{ color: "#4e8056" }}>Eligible · {l.agreement?.payoutTrigger}</small>
+                </span>
+                <strong>{inr(l.commission)}</strong>
+              </label>
+            );
+          })}
+          {!lines.length && <p className="empty-inline">No accrued, un-invoiced bookings for this developer. Accepted sales with met payout triggers appear here.</p>}
+          {pendingLines.length > 0 && (
+            <div style={{ marginTop: 8, padding: "8px 10px", borderRadius: 7, background: "#fbf6ea", border: "1px solid #f0e2c4", fontSize: 11, color: "#91723a" }}>
+              <b>{pendingLines.length} booking{pendingLines.length === 1 ? "" : "s"} pending milestone:</b>{" "}
+              {pendingLines
+                .map((l) => `${l.unitNumber ? `Unit ${l.unitNumber}` : l.quote.reference} (waiting for ${l.agreement?.payoutTrigger})`)
+                .join(", ")}
+            </div>
+          )}
         </div>
-        <div className="invoice-totals"><span>Commission<b>{inr(chosen.reduce((n, l) => n + l.commission, 0))}</b></span><span>GST<b>{inr(chosen.reduce((n, l) => n + l.gst, 0))}</b></span><span className="grand">Invoice total<b>{inr(chosen.reduce((n, l) => n + l.total, 0))}</b></span></div>
+        <div className="invoice-totals">
+          <span>Commission<b>{inr(chosen.reduce((n, l) => n + l.commission, 0))}</b></span>
+          <span>GST<b>{inr(chosen.reduce((n, l) => n + l.gst, 0))}</b></span>
+          <span>Invoice total<b>{inr(chosen.reduce((n, l) => n + l.total, 0))}</b></span>
+          <span>Expected TDS<b>{inr(chosen.reduce((n, l) => n + l.tds, 0))}</b></span>
+          <span className="grand">Net receivable<b>{inr(chosen.reduce((n, l) => n + l.netReceivable, 0))}</b></span>
+        </div>
         {error && <p className="form-error" role="alert">{error}</p>}
       </div>
       <div className="modal-footer"><button className="btn secondary" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy || !chosen.length} onClick={async () => { setError(""); const r = await act("invoice.commission", { developerId: Number(dev), quotationIds: picked }); if (r.ok) onClose(); else setError(r.message || "Could not raise the invoice."); }}><HandCoins size={14} />Raise invoice for {chosen.length} booking{chosen.length === 1 ? "" : "s"}</button></div>

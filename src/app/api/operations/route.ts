@@ -1,4 +1,6 @@
-import { capture } from "@/lib/automation";
+import { nextOwner } from "@/lib/business";
+import { DEAL_CHECKLIST } from "@/lib/deal-task";
+import { type CommissionSlab } from "@/lib/finance-model";
 import {
   clean,
   financeContext,
@@ -7,9 +9,12 @@ import {
   numberInput,
   requireCondition,
 } from "@/lib/finance-service";
+import { COLORS } from "@/lib/model";
 import {
   AGREEMENT_BASES,
+  COMMISSION_TYPES,
   MAHARASHTRA_LOCATIONS,
+  MANDATE_TYPES,
   PAYOUT_TRIGGERS,
   QUOTATION_STATUSES,
   TASK_CATEGORIES,
@@ -17,6 +22,7 @@ import {
   VERTICALS,
 } from "@/lib/operations-model";
 import { bulkCreateUnits, createUnit, deleteUnit, moveUnit, refreshLeadFollowup, scheduleLeadFollowup, setCommissionStatus, updateUnitDetails } from "@/lib/deal-store";
+import { mergePhones, normalizeName } from "@/lib/rera-import";
 import { finishReraImport, importReraChunk, MAX_CHUNK_ROWS } from "@/lib/rera-import-store";
 import { dispatchDailyWorksheet } from "@/lib/operations-store";
 import { buildQuotation } from "@/lib/quotation";
@@ -49,7 +55,7 @@ import {
   listProperties,
   listPropertyPhotos,
   listReraProjects,
-  updateClient,
+  nextNumericId,
   updateCommissionAgreement,
   updateDealTask,
   updateDeveloper,
@@ -57,21 +63,23 @@ import {
   updateProperty,
   updatePropertyPhoto,
   updateQuotation,
-  updateReraProject,
   updateTask,
   upsertIntegration,
   upsertPartnerProfile,
 } from "@/lib/sheets-store";
 import {
+  appendRows,
+  batchUpdateRowsByKey,
   getRows,
   invalidateSheetCache,
   updateRowById,
+  updateRowsByIds,
   isSheetQuotaError,
   SHEET_QUOTA_ERROR_MESSAGE,
   withSheetLock,
   withSheetRequestCache,
 } from "@/lib/sheets-db";
-import { nextTaskCode } from "@/lib/task-code";
+import { nextDealCode, nextTaskCode } from "@/lib/task-code";
 import { loadWorkspace } from "@/lib/workspace";
 import { NextRequest } from "next/server";
 
@@ -123,6 +131,11 @@ export async function POST(req: NextRequest) {
         !pan || /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan),
         "Enter a valid 10-character PAN.",
       );
+      const pincode = clean(p.pincode, 6);
+      requireCondition(
+        !pincode || /^[1-9]\d{5}$/.test(pincode),
+        "Pincode must be 6 digits.",
+      );
       const values = {
         name,
         legalName: clean(p.legalName, 150),
@@ -136,6 +149,8 @@ export async function POST(req: NextRequest) {
         address: clean(p.address, 400),
         website: clean(p.website, 200),
         city: clean(p.city, 100),
+        district: clean(p.district, 100),
+        pincode,
         notes: clean(p.notes, 1500),
         active: p.active !== false,
       };
@@ -191,8 +206,119 @@ export async function POST(req: NextRequest) {
       const developerId = numberInput(p.developerId, "Developer", 1);
       const developer = await findDeveloperById(developerId);
       requireCondition(developer, "Choose a developer partner.");
-      const rateBps = numberInput(p.rateBps, "Commission rate", 1, 2000);
+
+      const mandateType =
+        p.mandateType === undefined || p.mandateType === "" || p.mandateType === null
+          ? "Open"
+          : clean(p.mandateType, 40);
+      requireCondition(
+        (MANDATE_TYPES as readonly string[]).includes(mandateType),
+        "Choose a valid mandate type.",
+      );
+
+      const commissionType =
+        p.commissionType === undefined || p.commissionType === "" || p.commissionType === null
+          ? "Percentage"
+          : clean(p.commissionType, 40);
+      requireCondition(
+        (COMMISSION_TYPES as readonly string[]).includes(commissionType),
+        "Choose a valid commission type.",
+      );
+
+      let rateBps = 0;
+      let flatAmount = 0;
+      let slabsJson = "";
+
+      if (commissionType === "Percentage") {
+        rateBps = numberInput(p.rateBps, "Commission rate", 1, 2000);
+      } else if (commissionType === "Flat") {
+        flatAmount = numberInput(
+          p.flatAmount,
+          "Flat commission amount",
+          1,
+          1_000_000_000,
+        );
+        rateBps =
+          p.rateBps !== undefined && p.rateBps !== "" && p.rateBps !== null
+            ? numberInput(p.rateBps, "Commission rate", 0, 2000)
+            : 0;
+      } else {
+        const rawSlabsSource = p.slabsJson ?? p.slabs;
+        let parsedSlabs: unknown;
+        if (Array.isArray(rawSlabsSource)) {
+          parsedSlabs = rawSlabsSource;
+        } else {
+          const rawStr = typeof rawSlabsSource === "string" ? rawSlabsSource.trim() : "";
+          requireCondition(rawStr.length > 0, "Add at least one commission slab tier.");
+          try {
+            parsedSlabs = JSON.parse(rawStr);
+          } catch {
+            requireCondition(false, "Commission slabs must be a valid JSON array.");
+          }
+        }
+        requireCondition(
+          Array.isArray(parsedSlabs) && parsedSlabs.length > 0,
+          "Add at least one commission slab tier.",
+        );
+        const normalizedSlabs: CommissionSlab[] = (
+          parsedSlabs as Array<Record<string, unknown>>
+        ).map((tier, idx) => {
+          requireCondition(
+            tier && typeof tier === "object",
+            `Slab tier ${idx + 1} is invalid.`,
+          );
+          const minUnits = Number(tier.minUnits);
+          requireCondition(
+            Number.isInteger(minUnits) && minUnits >= 1,
+            `Slab tier ${idx + 1}: minUnits must be an integer >= 1.`,
+          );
+          const rawMax = tier.maxUnits;
+          let maxUnits: number | null = null;
+          if (rawMax !== null && rawMax !== undefined && rawMax !== "") {
+            const parsedMax = Number(rawMax);
+            requireCondition(
+              Number.isInteger(parsedMax) && parsedMax >= minUnits,
+              `Slab tier ${idx + 1}: maxUnits must be null or >= minUnits.`,
+            );
+            maxUnits = parsedMax;
+          }
+          const tierRate = Number(tier.rateBps);
+          requireCondition(
+            Number.isInteger(tierRate) && tierRate >= 1 && tierRate <= 2000,
+            `Slab tier ${idx + 1}: rateBps must be between 1 and 2000.`,
+          );
+          return { minUnits, maxUnits, rateBps: tierRate };
+        });
+
+        normalizedSlabs.sort((a, b) => a.minUnits - b.minUnits);
+        for (let i = 1; i < normalizedSlabs.length; i++) {
+          const prev = normalizedSlabs[i - 1];
+          const next = normalizedSlabs[i];
+          requireCondition(
+            prev.maxUnits !== null && next.minUnits === prev.maxUnits + 1,
+            `Slab tiers must be contiguous and non-overlapping (tier ${i + 1} must start at ${prev.maxUnits !== null ? prev.maxUnits + 1 : "after a bounded tier"}).`,
+          );
+        }
+        slabsJson = JSON.stringify(normalizedSlabs);
+        rateBps =
+          p.rateBps !== undefined &&
+          p.rateBps !== "" &&
+          p.rateBps !== null &&
+          Number(p.rateBps) > 0
+            ? numberInput(p.rateBps, "Commission rate", 1, 2000)
+            : normalizedSlabs[0].rateBps;
+      }
+
       const gstBps = numberInput(p.gstBps ?? 1800, "GST rate", 0, 2800);
+      const tdsBps = numberInput(p.tdsBps ?? 0, "TDS rate", 0, 2000);
+      const expiryAlertDays =
+        p.expiryAlertDays === undefined ||
+        p.expiryAlertDays === "" ||
+        p.expiryAlertDays === null
+          ? 30
+          : numberInput(p.expiryAlertDays, "Expiry alert days", 1, 365);
+      const documentRef = clean(p.documentRef, 400);
+
       requireCondition(
         AGREEMENT_BASES.includes(p.basis),
         "Choose the commission basis.",
@@ -258,6 +384,13 @@ export async function POST(req: NextRequest) {
         terms: clean(p.terms, 3000),
         notes: clean(p.notes, 1000),
         status,
+        mandateType,
+        commissionType,
+        flatAmount,
+        slabsJson,
+        tdsBps,
+        documentRef,
+        expiryAlertDays,
         updatedAt: new Date().toISOString(),
       };
       if (p.id) {
@@ -278,13 +411,19 @@ export async function POST(req: NextRequest) {
           updatedAt: new Date().toISOString(),
         });
       }
+      const rateSummary =
+        commissionType === "Flat"
+          ? `Flat ₹${flatAmount.toLocaleString("en-IN")}`
+          : commissionType === "Slab"
+            ? `Slab (${(rateBps / 100).toFixed(2)}% base)`
+            : `${(rateBps / 100).toFixed(2)}%`;
       await log(
         "Developer agreement saved",
-        `${developer.name} · ${developerProject || "all projects"} · ${(rateBps / 100).toFixed(2)}% of ${values.basis.toLowerCase()} · ${values.payoutTrigger}.`,
+        `${developer.name} · ${developerProject || "all projects"} · ${mandateType} · ${rateSummary} of ${values.basis.toLowerCase()} · ${values.payoutTrigger}.`,
       );
       await updateRowById("CommissionAgreements", String(id), {
         agreement_ref: clean(p.agreementRef, 80),
-        renewal_notice_days: p.renewalNoticeDays === undefined || p.renewalNoticeDays === "" ? 30 : numberInput(p.renewalNoticeDays, "Renewal notice", 0, 365),
+        renewal_notice_days: p.renewalNoticeDays === undefined || p.renewalNoticeDays === "" ? expiryAlertDays : numberInput(p.renewalNoticeDays, "Renewal notice", 0, 365),
         exclusive: p.exclusive === true ? "true" : "false",
         document_url: /^https:\/\//.test(clean(p.documentUrl, 300)) ? clean(p.documentUrl, 300) : "",
       });
@@ -800,45 +939,374 @@ export async function POST(req: NextRequest) {
     } else if (action === "rera.generateLeads") {
       ctx.allow("manageRera");
       const location = clean(p.location, 80) || "All Maharashtra";
+      const area = clean(p.area, 80);
+      const pincode = clean(p.pincode, 6);
       requireCondition(
-        MAHARASHTRA_LOCATIONS.includes(location as never),
-        "Choose a Maharashtra location.",
+        !pincode || /^[1-9]\d{2,5}$/.test(pincode),
+        "Pincode must be 3 to 6 digits.",
       );
       const limit = Math.min(
-        20,
-        Math.max(1, numberInput(p.limit || 10, "Lead count", 1, 20)),
+        50,
+        Math.max(1, numberInput(p.limit || 10, "Lead count", 1, 50)),
       );
+      const projectIds = Array.isArray(p.projectIds)
+        ? p.projectIds
+            .map((x: unknown) => Number(x))
+            .filter((n: number) => Number.isInteger(n) && n > 0)
+        : [];
+      const projectIdSet = new Set(projectIds);
+
+      const locLower = location.toLowerCase();
+      const areaLower = area.toLowerCase();
       const projects = (await listReraProjects())
         .filter((r) => {
           if (r.leadId !== null) return false;
-          if (location === "All Maharashtra") return true;
-          return r.district === location || r.taluka === location;
+          if (projectIdSet.size > 0) return projectIdSet.has(r.id);
+          if (locLower && locLower !== "all maharashtra") {
+            const locMatch =
+              r.district.toLowerCase() === locLower ||
+              r.taluka.toLowerCase() === locLower ||
+              r.area.toLowerCase().includes(locLower);
+            if (!locMatch) return false;
+          }
+          if (areaLower) {
+            const hay = [r.area, r.location, r.taluka, r.district].map((x) =>
+              x.toLowerCase(),
+            );
+            if (!hay.some((x) => x.includes(areaLower))) return false;
+          }
+          if (pincode && !r.pincode.startsWith(pincode)) return false;
+          return true;
         })
         .slice(0, limit);
+
       requireCondition(
         projects.length,
-        "No unclaimed recently registered projects match this location.",
+        "No unclaimed recently registered projects match this filter.",
       );
-      let created = 0;
-      for (const project of projects) {
-        const lead = await capture({
-          name: project.promoter || project.projectName,
-          source: "RERA Maharashtra",
-          externalId: `rera:${project.registrationNumber}`,
-          location: project.taluka || project.district,
-          demo: project.dataSource === "Sample feed",
-        });
-        if (lead) {
-          await updateReraProject(project.id, { leadId: lead.id });
-          if (lead.clientId) {
-            await updateClient(lead.clientId, {
-              company: project.promoter,
-              vertical: "Real estate",
+
+      const now = new Date().toISOString();
+      const projectDevIds = new Map<number, number | null>();
+
+      await withSheetLock("tab:Developers", async () => {
+        const devRows = await getRows("Developers");
+        let nextDevId = nextNumericId(devRows);
+        const inserts: Record<string, unknown>[] = [];
+        const updates = new Map<string, Record<string, unknown>>();
+
+        const phoneTokens = (raw: string) =>
+          raw
+            .split(/[;,\s/|]+/)
+            .map((s) => s.replace(/\D/g, ""))
+            .filter((s) => s.length >= 7);
+
+        for (const project of projects) {
+          if (project.developerId) {
+            projectDevIds.set(project.id, project.developerId);
+            continue;
+          }
+          const regUpper = project.registrationNumber.trim().toUpperCase();
+          const projPhones = phoneTokens(project.promoterPhone);
+          const normPromoter = normalizeName(project.promoter);
+          const distLower = project.district.trim().toLowerCase();
+
+          let matched = devRows.find((d) =>
+            String(d.rera_numbers || "")
+              .split(/[;,\s]+/)
+              .map((s) => s.trim().toUpperCase())
+              .includes(regUpper),
+          );
+
+          if (!matched && projPhones.length > 0) {
+            matched = devRows.find((d) => {
+              const dPhones = new Set([
+                ...phoneTokens(d.phone || ""),
+                ...phoneTokens(d.phones || ""),
+              ]);
+              return projPhones.some((ph) => dPhones.has(ph));
             });
           }
-          created++;
+
+          if (!matched && normPromoter) {
+            const nameMatches = devRows.filter((d) => {
+              const dk =
+                normalizeName(d.name || "") ||
+                normalizeName(d.legal_name || "");
+              if (dk !== normPromoter) return false;
+              const dd = (d.district || d.city || "").trim().toLowerCase();
+              return !distLower || !dd || dd === distLower;
+            });
+            if (nameMatches.length === 1) matched = nameMatches[0];
+          }
+
+          if (matched) {
+            const devId = Number(matched.id);
+            projectDevIds.set(project.id, devId);
+            const curRegs = String(matched.rera_numbers || "");
+            const regList = curRegs
+              .split(/[;,\s]+/)
+              .map((s) => s.trim().toUpperCase())
+              .filter(Boolean);
+            const patch: Record<string, unknown> = {};
+            if (regUpper && !regList.includes(regUpper)) {
+              const nextRegs = [curRegs, project.registrationNumber]
+                .filter(Boolean)
+                .join("; ");
+              patch.rera_numbers = nextRegs;
+              matched.rera_numbers = nextRegs;
+            }
+            const nextPhones = mergePhones(
+              matched.phones || matched.phone || "",
+              project.promoterPhone,
+            );
+            if (nextPhones && nextPhones !== (matched.phones || "")) {
+              patch.phones = nextPhones;
+              matched.phones = nextPhones;
+            }
+            if (!matched.phone && project.promoterPhone) {
+              const firstPhone =
+                project.promoterPhone.split(/[;,]/)[0]?.trim() || "";
+              if (firstPhone) {
+                patch.phone = firstPhone;
+                matched.phone = firstPhone;
+              }
+            }
+            if (!matched.email && project.promoterEmail) {
+              patch.email = project.promoterEmail;
+              matched.email = project.promoterEmail;
+            }
+            if (Object.keys(patch).length > 0) {
+              patch.updated_at = now;
+              updates.set(String(matched.id), {
+                ...(updates.get(String(matched.id)) || {}),
+                ...patch,
+              });
+            }
+          } else if (project.promoter.trim()) {
+            const devId = nextDevId++;
+            const firstPhone =
+              project.promoterPhone.split(/[;,]/)[0]?.trim() || "";
+            const rec: Record<string, unknown> = {
+              id: devId,
+              name: project.promoter.slice(0, 120),
+              legal_name: project.promoter.slice(0, 150),
+              rera_numbers: project.registrationNumber,
+              contact_name: "",
+              phone: firstPhone,
+              email: project.promoterEmail,
+              website: "",
+              city: project.district,
+              color: "sage",
+              active: "true",
+              gstin: "",
+              pan: "",
+              address: project.area,
+              billing_email: "",
+              notes: "Created from MahaRERA lead generation",
+              partner_since: "",
+              created_at: now,
+              phones: project.promoterPhone,
+              source: "MahaRERA import",
+              last_imported_at: now,
+              district: project.district,
+              pincode: project.pincode,
+              data_source: "MahaRERA lead generation",
+              updated_at: now,
+            };
+            inserts.push(rec);
+            devRows.push(
+              Object.fromEntries(
+                Object.entries(rec).map(([k, v]) => [k, String(v ?? "")]),
+              ),
+            );
+            projectDevIds.set(project.id, devId);
+          } else {
+            projectDevIds.set(project.id, null);
+          }
         }
+
+        if (inserts.length) await appendRows("Developers", inserts);
+        if (updates.size) await updateRowsByIds("Developers", updates);
+      });
+
+      const ownerCandidate = await nextOwner(
+        location !== "All Maharashtra" ? location : area,
+      );
+      const defaultOwnerId = ownerCandidate?.id || ctx.user.id;
+
+      const createdEntries: Array<{
+        leadId: number;
+        project: (typeof projects)[number];
+        devId: number | null;
+        ownerId: number;
+      }> = [];
+      const linkedExisting: Array<{
+        leadId: number;
+        projectId: number;
+        devId: number | null;
+      }> = [];
+
+      await withSheetLock("tab:Leads", async () => {
+        const leadRows = await getRows("Leads");
+        let nextLeadId = nextNumericId(leadRows);
+        const byExternal = new Map<string, number>();
+        for (const lr of leadRows) {
+          const ext = (lr.external_id || "").trim();
+          const lid = Number(lr.id);
+          if (ext && Number.isFinite(lid) && lid > 0) byExternal.set(ext, lid);
+        }
+
+        const leadsToInsert: Record<string, unknown>[] = [];
+        for (const project of projects) {
+          const extId = `rera:${project.registrationNumber}`;
+          const devId = projectDevIds.get(project.id) ?? null;
+          const existingLeadId = byExternal.get(extId);
+          if (existingLeadId) {
+            linkedExisting.push({
+              leadId: existingLeadId,
+              projectId: project.id,
+              devId,
+            });
+            continue;
+          }
+
+          const leadId = nextLeadId++;
+          byExternal.set(extId, leadId);
+          const firstPhone =
+            project.promoterPhone
+              .split(/[;,]/)
+              .map((s) => s.trim())
+              .find(Boolean) || "";
+          const leadLocation =
+            project.area || project.taluka || project.district;
+          const color = COLORS[leadId % COLORS.length];
+
+          leadsToInsert.push({
+            id: leadId,
+            client_id: "",
+            name: (project.promoter || project.projectName).slice(0, 120),
+            phone: firstPhone,
+            email: project.promoterEmail.trim(),
+            source: "RERA Maharashtra",
+            stage: "New",
+            owner_id: defaultOwnerId,
+            property_interest: leadLocation,
+            created_at: now,
+            budget: 0,
+            location: leadLocation,
+            beds: 0,
+            area: 0,
+            color,
+            unread: "true",
+            consent: "false",
+            demo: String(project.dataSource === "Sample feed"),
+            external_id: extId,
+            last_inbound_at: "",
+            last_contact_at: "",
+            last_followup_at: "",
+            next_followup_at: "",
+            lost_reason: "",
+            unit_id: "",
+            booking_date: "",
+            closed_at: "",
+            stage_updated_at: now,
+            shortlisted_property_ids: "[]",
+            active_unit_id: "",
+          });
+
+          createdEntries.push({
+            leadId,
+            project,
+            devId,
+            ownerId: defaultOwnerId,
+          });
+        }
+
+        if (leadsToInsert.length) {
+          await appendRows("Leads", leadsToInsert);
+        }
+      });
+
+      if (createdEntries.length > 0) {
+        const dealCodes: string[] = [];
+        for (let i = 0; i < createdEntries.length; i++) {
+          dealCodes.push(await nextDealCode());
+        }
+
+        await withSheetLock("tab:Activities", async () => {
+          const actRows = await getRows("Activities");
+          let nextActId = nextNumericId(actRows);
+          await appendRows(
+            "Activities",
+            createdEntries.map(({ leadId, project, ownerId }) => ({
+              id: nextActId++,
+              client_id: "",
+              lead_id: leadId,
+              member_id: ownerId,
+              type: "event",
+              summary: `MahaRERA promoter lead created for ${project.projectName} (${project.registrationNumber}).`,
+              created_at: now,
+              status: "Recorded",
+              external_id: "",
+            })),
+          );
+        });
+
+        await withSheetLock("tab:DealTasks", async () => {
+          const dealRows = await getRows("DealTasks");
+          let nextDealId = nextNumericId(dealRows);
+          const dueAt = new Date(Date.now() + 14 * 86400000).toISOString();
+          const checklist = DEAL_CHECKLIST.map(
+            (t, idx) => `${idx + 1}. ${t}`,
+          ).join("\n");
+          await appendRows(
+            "DealTasks",
+            createdEntries.map(({ leadId, project, ownerId }, idx) => ({
+              id: nextDealId++,
+              code: dealCodes[idx],
+              lead_id: leadId,
+              client_id: "",
+              assignee_id: ownerId,
+              stage: "New",
+              title: `Deal file — ${project.promoter || project.projectName}`,
+              status: "Open",
+              priority: "Normal",
+              due_at: dueAt,
+              note: checklist,
+              created_by_id: ctx.user.id,
+              created_at: now,
+              updated_at: now,
+            })),
+          );
+        });
       }
+
+      const reraUpdates = [
+        ...createdEntries.map(({ leadId, project, devId }) => ({
+          key: String(project.id),
+          patch: {
+            lead_id: leadId,
+            ...(devId ? { developer_id: devId } : {}),
+            updated_at: now,
+          },
+        })),
+        ...linkedExisting.map(({ leadId, projectId, devId }) => ({
+          key: String(projectId),
+          patch: {
+            lead_id: leadId,
+            ...(devId ? { developer_id: devId } : {}),
+            updated_at: now,
+          },
+        })),
+      ];
+
+      if (reraUpdates.length > 0) {
+        await withSheetLock("tab:ReraProjects", async () => {
+          await batchUpdateRowsByKey("ReraProjects", "id", reraUpdates);
+        });
+      }
+
+      const created = createdEntries.length;
       await log(
         "RERA leads generated",
         `${location}: ${created} recently registered projects converted into advisor leads.`,
@@ -853,16 +1321,30 @@ export async function POST(req: NextRequest) {
       requireCondition(/^[A-Za-z0-9_-]{6,60}$/.test(batchId), "Missing import batch id.");
       const area = clean(p.area, 80);
       const pincode = clean(p.pincode, 6);
-      requireCondition(!pincode || /^[1-9]\d{5}$/.test(pincode), "Pincode must be 6 digits.");
+      requireCondition(!pincode || /^[1-9]\d{2,5}$/.test(pincode), "Pincode must be 3 to 6 digits.");
+      const importMode = p.importMode === "skip_existing" ? "skip_existing" : "merge";
+      const syncDevelopers = p.syncDevelopers !== false;
+      const ongoingOnly = p.ongoingOnly === true;
       const rows = p.rows.map((r: unknown) => {
         const out: Record<string, string> = {};
         if (r && typeof r === "object") for (const [k, v] of Object.entries(r as Record<string, unknown>)) out[k] = String(v ?? "").slice(0, 300);
         return out;
       });
-      const summary = await importReraChunk({ batchId, fileName: clean(p.fileName, 120) || "upload", userId: ctx.user.id, startRow: Math.max(1, Number(p.startRow) || 1), rows, filter: { area, pincode } });
+      const summary = await importReraChunk({
+        batchId,
+        fileName: clean(p.fileName, 120) || "upload",
+        userId: ctx.user.id,
+        startRow: Math.max(1, Number(p.startRow) || 1),
+        rows,
+        filter: { area, pincode, ongoingOnly },
+        importMode,
+        syncDevelopers,
+        fileType: clean(p.fileType, 20),
+        actorName: ctx.user.name,
+      });
       if (p.final === true) {
         await finishReraImport(batchId, summary.failed ? "Completed with errors" : "Completed");
-        await log("MahaRERA file imported", `${clean(p.fileName, 120)}: last chunk ${summary.inserted} new, ${summary.merged} merged, ${summary.failed} failed.`);
+        await log("MahaRERA file imported", `${clean(p.fileName, 120)}: last chunk ${summary.inserted} new, ${summary.merged} merged, ${summary.skipped} skipped, ${summary.failed} failed.`);
       }
       return Response.json({ ok: true, summary, message: `${summary.inserted} new, ${summary.merged} merged, ${summary.failed} failed`, data: await loadWorkspace(ctx.user.id) });
     } else if (action === "rera.import.abort") {

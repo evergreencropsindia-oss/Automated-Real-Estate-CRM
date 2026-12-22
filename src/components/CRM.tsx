@@ -1,10 +1,11 @@
 "use client";
-import { due, type Workspace } from "@/lib/model";
+import { due, followupAlertState, type Workspace } from "@/lib/model";
 import {
   Activity,
   Bell,
   Building2,
   KeyRound,
+  CalendarClock,
   CalendarDays,
   Check,
   ClipboardList,
@@ -141,15 +142,18 @@ export default function CRM({ initial }: { initial: Workspace }) {
       try {
         const financeAction = /^(loan\.|lender\.|document\.)/.test(action);
         const billingAction = /^(invoice\.|receipt\.)/.test(action);
-        const operationsAction = /^(partner\.|developer\.|agreement\.|property\.link|member\.whatsapp|quotation\.|task\.|worksheet\.|rera\.|unit\.|followup\.)/.test(action);
+        const unitAction = /^unit\./.test(action);
+        const operationsAction = /^(partner\.|developer\.|agreement\.|property\.link|member\.whatsapp|quotation\.|task\.|worksheet\.|rera\.)/.test(action);
         const res = await fetch(
           financeAction
             ? "/api/finance"
             : billingAction
               ? "/api/billing"
-              : operationsAction
-              ? "/api/operations"
-              : "/api/workspace",
+              : unitAction
+                ? "/api/units"
+                : operationsAction
+                  ? "/api/operations"
+                  : "/api/workspace",
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -250,6 +254,12 @@ export default function CRM({ initial }: { initial: Workspace }) {
   const dueCount = data.leads.filter((l) =>
     due(l, data.settings.followupDays, Date.parse(data.now)),
   ).length;
+  const scheduledDueCount = data.followUps.filter((f) =>
+    ["missed", "overdue", "due_soon", "today"].includes(
+      followupAlertState(f, new Date(data.now)),
+    ),
+  ).length;
+  const totalFollowupDue = scheduledDueCount + dueCount;
   const workflowCount = [
     data.settings.followup,
     data.settings.qualify,
@@ -298,9 +308,9 @@ export default function CRM({ initial }: { initial: Workspace }) {
         {p === "Lead inbox" && unread > 0 && (
           <small className="nav-count">{unread > 99 ? "99+" : unread}</small>
         )}
-        {p === "Follow-ups" && dueCount > 0 && (
+        {p === "Follow-ups" && totalFollowupDue > 0 && (
           <small className="nav-count warm">
-            {dueCount > 99 ? "99+" : dueCount}
+            {totalFollowupDue > 99 ? "99+" : totalFollowupDue}
           </small>
         )}
         {p === "Automations" && workflowCount > 0 && <i className="nav-dot" />}
@@ -542,7 +552,7 @@ export default function CRM({ initial }: { initial: Workspace }) {
                   aria-label="Open notifications"
                 >
                   <Bell size={18} />
-                  {(unread > 0 || dueCount > 0) && <i />}
+                  {(unread > 0 || dueCount > 0 || scheduledDueCount > 0) && <i />}
                 </button>
                 {pop === "notifications" && (
                   <div className="popover notifications">
@@ -562,11 +572,21 @@ export default function CRM({ initial }: { initial: Workspace }) {
                     </button>
                     <button onClick={() => go("Follow-ups")}>
                       <span className="notice-icon apricot">
+                        <CalendarClock size={18} />
+                      </span>
+                      <span>
+                        <b>{scheduledDueCount} scheduled follow-ups due</b>
+                        <small>Missed, overdue, or due today</small>
+                      </span>
+                      <ChevronRight size={14} />
+                    </button>
+                    <button onClick={() => go("Follow-ups")}>
+                      <span className="notice-icon apricot">
                         <ListTodo size={18} />
                       </span>
                       <span>
-                        <b>{dueCount} follow-ups due</b>
-                        <small>Keep your conversations moving</small>
+                        <b>{dueCount} inactive leads to nudge</b>
+                        <small>Keep quiet conversations moving</small>
                       </span>
                       <ChevronRight size={14} />
                     </button>

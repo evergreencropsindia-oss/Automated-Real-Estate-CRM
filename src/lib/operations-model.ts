@@ -22,7 +22,10 @@ export const INVOICE_STATUSES = ["Draft", "Issued", "Partially paid", "Paid", "C
 export const RECEIPT_MODES = ["Bank transfer", "UPI", "Cheque", "Cash", "Card", "Demand draft"] as const;
 export const AGREEMENT_BASES = ["Agreement value", "Basic sale price", "Net of taxes"] as const;
 export const PAYOUT_TRIGGERS = ["On booking", "On agreement registration", "On 10% collection", "On full payment"] as const;
-export const COMMISSION_STATUSES = ["Received", "Invoiced", "Accrued", "Not eligible"] as const;
+export const MANDATE_TYPES = ["Exclusive", "Sole", "Open", "Co-broking"] as const;
+export const COMMISSION_TYPES = ["Percentage", "Flat", "Slab"] as const;
+export const UNIT_COLLECTION_MILESTONES = ["None", "10% collected", "Full payment"] as const;
+export const COMMISSION_STATUSES = ["Received", "Invoiced", "Accrued", "Pending milestone", "Not eligible"] as const;
 
 export const periodStartForKey = (period: string, now = new Date()) => {
   if (period === "This month") return new Date(now.getFullYear(), now.getMonth(), 1);

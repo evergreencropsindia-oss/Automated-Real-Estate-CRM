@@ -8,7 +8,7 @@ import { dateLabel } from "./model";
 const d = (iso: string | null | undefined) => (iso ? new Date(iso).toISOString().slice(0, 10) : "");
 const date = d;
 const party = (inv: Invoice, w: Workspace) => inv.kind === "Client" ? w.clients.find((c) => c.id === inv.clientId)?.name || inv.billToName : w.operations.developers.find((x) => x.id === inv.developerId)?.name || inv.billToName;
-export const EXPORT_DATASETS = ["clients", "leads", "pipeline", "deals", "inventory", "visits", "tasks", "quotations", "invoices", "receipts", "ledger", "developers", "agreements", "commission", "users", "worksheets", "rera", "stagechanges"] as const;
+export const EXPORT_DATASETS = ["clients", "leads", "pipeline", "deals", "inventory", "units", "visits", "tasks", "followups", "quotations", "invoices", "receipts", "ledger", "developers", "agreements", "commission", "users", "worksheets", "rera", "stagechanges"] as const;
 export const REPORT_SHEET_MAP: Record<string, string> = { overview: "report-overview", sales: "report-sales", developers: "report-developers", projects: "report-projects", commission: "report-commission", collections: "report-collections", users: "report-users", sources: "report-sources", inventory: "report-inventory", loans: "report-loans", operations: "report-operations", rera: "report-rera" };
 const money = (n: number | null | undefined) => (typeof n === "number" ? Math.round(n) : null);
 
@@ -62,6 +62,40 @@ export function datasetSheets(dataset: string, w: Workspace, scope: ReportScope)
     totals: { price: money(F ? w.properties.reduce((n, p) => n + p.price, 0) : null) },
   }] };
 
+  if (dataset === "units") return { filename: "units", sheets: [{
+    name: "Units", title: "Unit inventory register", subtitle: "Tower/wing stacking inventory with pricing, lock status and collection milestones", columns: [
+      { header: "Unit no.", key: "unitNo", width: 14 }, { header: "Project", key: "project", width: 24 }, { header: "Developer", key: "developer", width: 22 },
+      { header: "Tower", key: "tower", width: 12 }, { header: "Floor", key: "floor", width: 10 }, { header: "Config", key: "config", width: 14 },
+      { header: "Carpet area", key: "carpetArea", width: 13, num: "int" }, { header: "Base price", key: "basePrice", width: 16, num: "money" },
+      { header: "Agreement value", key: "agreementValue", width: 16, num: "money" }, { header: "Status", key: "status", width: 12 },
+      { header: "Buyer lead", key: "buyerLead", width: 22 }, { header: "Collection milestone", key: "collectionMilestone", width: 18 },
+      { header: "Booked on", key: "bookedOn", width: 13, num: "date" }, { header: "Sold on", key: "soldOn", width: 13, num: "date" },
+    ], rows: w.operations.units.map((u) => {
+      const prop = w.properties.find((p) => p.id === u.propertyId);
+      const devId = u.developerId ?? prop?.developerId;
+      return {
+        unitNo: u.unitNo,
+        project: u.projectName || prop?.projectName || prop?.name || "",
+        developer: w.operations.developers.find((x) => x.id === devId)?.name || "",
+        tower: u.tower,
+        floor: u.floor,
+        config: u.config,
+        carpetArea: u.carpetSqft,
+        basePrice: money(F ? (u.basePrice || u.listPrice) : null),
+        agreementValue: money(F ? u.agreementValue : null),
+        status: u.status,
+        buyerLead: w.leads.find((l) => l.id === u.buyerLeadId)?.name || "",
+        collectionMilestone: u.collectionMilestone,
+        bookedOn: d(u.bookedAt),
+        soldOn: d(u.soldAt),
+      };
+    }),
+    totals: {
+      basePrice: money(F ? w.operations.units.reduce((n, u) => n + (u.basePrice || u.listPrice), 0) : null),
+      agreementValue: money(F ? w.operations.units.reduce((n, u) => n + u.agreementValue, 0) : null),
+    },
+  }] };
+
   if (dataset === "visits") return { filename: "site-visits", sheets: [{
     name: "Site visits", title: "Site visit schedule", subtitle: "Booked walkthroughs by property, client and date", columns: [
       { header: "Date", key: "date", width: 12, num: "date" }, { header: "Time", key: "time", width: 10 }, { header: "Property", key: "property", width: 24 },
@@ -76,6 +110,27 @@ export function datasetSheets(dataset: string, w: Workspace, scope: ReportScope)
       { header: "Priority", key: "priority", width: 10 }, { header: "Status", key: "status", width: 12 }, { header: "Client", key: "client", width: 20 },
       { header: "Due", key: "due", width: 12, num: "date" }, { header: "Overdue", key: "overdue", width: 10 }, { header: "Note", key: "note", width: 32 },
     ], rows: w.operations.tasks.map((t) => ({ title: t.title, assignee: owner(t.assigneeId), category: t.category, priority: t.priority, status: t.status, client: w.clients.find((c) => c.id === t.clientId)?.name || "", due: d(t.dueAt), overdue: t.dueAt && Date.parse(t.dueAt) < Date.now() && t.status !== "Completed" ? "Yes" : "No", note: t.note })),
+  }] };
+
+  if (dataset === "followups") return { filename: "followups", sheets: [{
+    name: "Follow-ups", title: "Scheduled buyer follow-ups", subtitle: "Calls, WhatsApp nudges, visits and payment reminders", columns: [
+      { header: "Lead", key: "lead", width: 22 }, { header: "Kind", key: "kind", width: 16 }, { header: "Title", key: "title", width: 28 },
+      { header: "Assignee", key: "assignee", width: 18 }, { header: "Scheduled at", key: "scheduledAt", width: 14, num: "date" },
+      { header: "Status", key: "status", width: 12 }, { header: "Snooze count", key: "snoozeCount", width: 13, num: "int" },
+      { header: "Outcome", key: "outcome", width: 26 }, { header: "Completed at", key: "completedAt", width: 14, num: "date" },
+      { header: "Note", key: "note", width: 34 },
+    ], rows: (w.followUps ?? []).map((f) => ({
+      lead: w.leads.find((l) => l.id === f.leadId)?.name || (f.leadId ? `Lead #${f.leadId}` : ""),
+      kind: f.kind,
+      title: f.title,
+      assignee: owner(f.assigneeId),
+      scheduledAt: d(f.status === "Snoozed" && f.snoozedUntil ? f.snoozedUntil : f.scheduledAt),
+      status: f.status,
+      snoozeCount: f.snoozeCount,
+      outcome: f.outcome,
+      completedAt: d(f.completedAt),
+      note: f.note,
+    })),
   }] };
 
   if (dataset === "quotations") return { filename: "quotations", sheets: [{
@@ -130,7 +185,7 @@ export function datasetSheets(dataset: string, w: Workspace, scope: ReportScope)
       { header: "Sell-through", key: "sellThrough", width: 12, num: "pct" }, { header: "Inventory value (INR)", key: "inventory", width: 18, num: "money" },
       { header: "Commission earned (INR)", key: "commission", width: 20, num: "money" }, { header: "Received (INR)", key: "received", width: 15, num: "money" },
       { header: "Outstanding (INR)", key: "outstanding", width: 15, num: "money" }, { header: "Active", key: "active", width: 9 },
-    ], rows: w.operations.developers.map((dev) => { const props = w.properties.filter((p) => p.developerId === dev.id); const lines = commissionLines({ quotations: w.operations.quotations, properties: w.properties, agreements: w.operations.commissionAgreements, invoices: w.operations.invoices }).filter((l) => l.developerId === dev.id); const inv = w.operations.invoices.filter((i) => i.developerId === dev.id && i.kind === "Developer commission" && !["Cancelled", "Draft"].includes(i.status)); const sold = new Set(lines.map((l) => l.property.id)).size; return { name: dev.name, legal: dev.legalName, gstin: dev.gstin, pan: dev.pan, rera: dev.reraNumbers, city: dev.city, contact: dev.contactName || dev.phone, billing: dev.billingEmail || dev.email, since: d(dev.partnerSince), projects: new Set(props.map((p) => p.projectName || p.name)).size, units: props.length, sold, sellThrough: props.length ? Math.round(sold / props.length * 100) : 0, inventory: money(F ? props.reduce((n, p) => n + p.price, 0) : null), commission: money(F ? lines.reduce((n, l) => n + l.total, 0) : null), received: money(F ? inv.reduce((n, i) => n + i.amountPaid, 0) : null), outstanding: money(F ? inv.reduce((n, i) => n + outstanding(i), 0) + lines.filter((l) => l.status === "Accrued").reduce((n, l) => n + l.total, 0) : null), active: dev.active ? "Yes" : "No" }; }),
+    ], rows: w.operations.developers.map((dev) => { const props = w.properties.filter((p) => p.developerId === dev.id); const lines = commissionLines({ quotations: w.operations.quotations, properties: w.properties, agreements: w.operations.commissionAgreements, invoices: w.operations.invoices, units: w.operations.units, leads: w.leads }).filter((l) => l.developerId === dev.id); const inv = w.operations.invoices.filter((i) => i.developerId === dev.id && i.kind === "Developer commission" && !["Cancelled", "Draft"].includes(i.status)); const sold = new Set(lines.map((l) => l.property.id)).size; return { name: dev.name, legal: dev.legalName, gstin: dev.gstin, pan: dev.pan, rera: dev.reraNumbers, city: dev.city, contact: dev.contactName || dev.phone, billing: dev.billingEmail || dev.email, since: d(dev.partnerSince), projects: new Set(props.map((p) => p.projectName || p.name)).size, units: props.length, sold, sellThrough: props.length ? Math.round(sold / props.length * 100) : 0, inventory: money(F ? props.reduce((n, p) => n + p.price, 0) : null), commission: money(F ? lines.reduce((n, l) => n + l.total, 0) : null), received: money(F ? inv.reduce((n, i) => n + i.amountPaid, 0) : null), outstanding: money(F ? inv.reduce((n, i) => n + outstanding(i), 0) + lines.filter((l) => l.status === "Accrued").reduce((n, l) => n + l.total, 0) : null), active: dev.active ? "Yes" : "No" }; }),
   }] };
 
   if (dataset === "agreements") return { filename: "developer-agreements", sheets: [{
@@ -142,7 +197,7 @@ export function datasetSheets(dataset: string, w: Workspace, scope: ReportScope)
     ], rows: w.operations.commissionAgreements.map((a) => ({ developer: w.operations.developers.find((d) => d.id === a.developerId)?.name || "", scope: a.developerProject || "All projects", rate: `${(a.rateBps / 100).toFixed(2)}%`, basis: a.basis, trigger: a.payoutTrigger, terms: a.paymentTermsDays, gst: `${a.gstBps / 100}%`, from: d(a.effectiveFrom), to: d(a.validTo), status: a.status, notes: a.terms || a.notes })),
   }] };
 
-  if (dataset === "commission") { const lines = commissionLines({ quotations: w.operations.quotations, properties: w.properties, agreements: w.operations.commissionAgreements, invoices: w.operations.invoices }); return { filename: "commission-ledger", sheets: [{
+  if (dataset === "commission") { const lines = commissionLines({ quotations: w.operations.quotations, properties: w.properties, agreements: w.operations.commissionAgreements, invoices: w.operations.invoices, units: w.operations.units, leads: w.leads }); return { filename: "commission-ledger", sheets: [{
     name: "Commission", title: "Commission ledger by booking", subtitle: "Accepted sales valued at the agreement in force on the booking date", columns: [
       { header: "Developer", key: "developer", width: 24 }, { header: "Project", key: "project", width: 22 }, { header: "Booking", key: "booking", width: 15 },
       { header: "Client", key: "client", width: 20 }, { header: "Sale value (INR)", key: "sale", width: 16, num: "money" }, { header: "Rate", key: "rate", width: 10 },
@@ -176,10 +231,12 @@ export function datasetSheets(dataset: string, w: Workspace, scope: ReportScope)
   if (dataset === "rera") return { filename: "rera-projects", sheets: [{
     name: "RERA", title: "Maharashtra RERA registered projects", subtitle: "Registry projects, source attribution and lead conversion", columns: [
       { header: "Registration no.", key: "reg", width: 18 }, { header: "Project", key: "project", width: 30 }, { header: "Promoter", key: "promoter", width: 26 },
-      { header: "District", key: "district", width: 15 }, { header: "Taluka / location", key: "taluka", width: 16 }, { header: "Type", key: "type", width: 14 },
-      { header: "Registered", key: "registered", width: 13, num: "date" }, { header: "Status", key: "status", width: 18 }, { header: "Data source", key: "source", width: 15 },
-      { header: "Lead created", key: "lead", width: 12 },
-    ], rows: w.operations.reraProjects.map((r) => ({ reg: r.registrationNumber, project: r.projectName, promoter: r.promoter, district: r.district, taluka: r.taluka || r.location, type: r.projectType, registered: d(r.registrationDate), status: r.status, source: r.dataSource, lead: r.leadId ? "Yes" : "No" })),
+      { header: "District", key: "district", width: 15 }, { header: "Taluka / location", key: "taluka", width: 16 }, { header: "Area", key: "area", width: 16 },
+      { header: "Pincode", key: "pincode", width: 10 }, { header: "Promoter phone", key: "promoterPhone", width: 16 },
+      { header: "Type", key: "type", width: 14 }, { header: "Registered", key: "registered", width: 13, num: "date" },
+      { header: "Status", key: "status", width: 18 }, { header: "Project status", key: "projectStatus", width: 18 },
+      { header: "Data source", key: "source", width: 15 }, { header: "Lead created", key: "lead", width: 12 },
+    ], rows: w.operations.reraProjects.map((r) => ({ reg: r.registrationNumber, project: r.projectName, promoter: r.promoter, district: r.district, taluka: r.taluka || r.location, area: r.area, pincode: r.pincode, promoterPhone: r.promoterPhone, type: r.projectType, registered: d(r.registrationDate), status: r.status, projectStatus: r.projectStatus || r.status, source: r.dataSource, lead: r.leadId ? "Yes" : "No" })),
   }] };
 
   if (dataset === "stagechanges") return { filename: "stage-changes", sheets: [{

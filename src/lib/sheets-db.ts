@@ -74,6 +74,9 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "unit_id",
     "booking_date",
     "closed_at",
+    "stage_updated_at",
+    "shortlisted_property_ids",
+    "active_unit_id",
   ],
   Properties: [
     "id",
@@ -161,6 +164,8 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "created_by_id",
     "updated_at",
     "items_json",
+    "unit_id",
+    "base_price",
   ],
   Invoices: [
     "id",
@@ -250,6 +255,10 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "phones",
     "source",
     "last_imported_at",
+    "district",
+    "pincode",
+    "data_source",
+    "updated_at",
   ],
   CommissionAgreements: [
     "id",
@@ -273,6 +282,13 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "renewal_notice_days",
     "exclusive",
     "document_url",
+    "mandate_type",
+    "commission_type",
+    "flat_amount",
+    "slabs_json",
+    "tds_bps",
+    "document_ref",
+    "expiry_alert_days",
   ],
   Lenders: [
     "id",
@@ -367,6 +383,30 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "created_at",
     "note",
     "next_followup_at",
+    "property_id",
+    "unit_id",
+    "checklist_json",
+    "duration_hours",
+  ],
+  FollowUps: [
+    "id",
+    "lead_id",
+    "client_id",
+    "assignee_id",
+    "kind",
+    "title",
+    "scheduled_at",
+    "remind_before_mins",
+    "status",
+    "snoozed_until",
+    "snooze_count",
+    "stage_at_creation",
+    "note",
+    "outcome",
+    "completed_at",
+    "created_by_id",
+    "created_at",
+    "updated_at",
   ],
   Audit: ["id", "actor_id", "actor_name", "action", "detail", "created_at"],
   VaultDocuments: [
@@ -403,10 +443,57 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
   ],
   BlobChunks: ["id", "kind", "parent_id", "chunk_index", "data"],
   Units: [
-    "id","property_id","developer_id","agreement_id","unit_no","tower","floor","config","carpet_sqft","list_price","status","buyer_lead_id","booked_at","sold_at","agreement_value","commission_status","commission_amount","notes","created_at","updated_at",
+    "id",
+    "property_id",
+    "developer_id",
+    "agreement_id",
+    "unit_no",
+    "tower",
+    "floor",
+    "config",
+    "carpet_sqft",
+    "list_price",
+    "status",
+    "buyer_lead_id",
+    "booked_at",
+    "sold_at",
+    "agreement_value",
+    "commission_status",
+    "commission_amount",
+    "notes",
+    "created_at",
+    "updated_at",
+    "project_name",
+    "rera_number",
+    "super_builtup_area",
+    "facing",
+    "base_price",
+    "floor_rise",
+    "plc_amount",
+    "other_charges",
+    "client_id",
+    "quotation_id",
+    "hold_expires_at",
+    "collection_milestone",
+    "collection_verified_at",
+    "collection_verified_by",
+    "lock_version",
   ],
   ReraImports: [
-    "id","batch_id","file_name","uploaded_by_id","started_at","rows_total","inserted","merged","skipped","failed","status","error_log_json",
+    "id",
+    "batch_id",
+    "file_name",
+    "uploaded_by_id",
+    "started_at",
+    "rows_total",
+    "inserted",
+    "merged",
+    "skipped",
+    "failed",
+    "status",
+    "error_log_json",
+    "file_type",
+    "actor_name",
   ],
   ReraProjects: [
     "id",
@@ -433,6 +520,7 @@ export const SHEET_SCHEMAS: Record<string, string[]> = {
     "developer_id",
     "import_batch_id",
     "updated_at",
+    "project_status",
   ],
 };
 
@@ -592,9 +680,137 @@ function toSanitizedSheetsError(err: unknown): unknown {
   return err;
 }
 
+export type SheetsRetryOptions = {
+  maxRetries?: number;
+  baseDelayMs?: number;
+};
+
+export function isTransientSheetsError(err: unknown): boolean {
+  if (isSheetQuotaError(err)) return true;
+  if (typeof err === "string") {
+    return /\b(429|503|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|service unavailable)\b/i.test(
+      err,
+    );
+  }
+  const seen = new Set<unknown>();
+  let current: unknown = err;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const e = current as {
+      status?: unknown;
+      statusCode?: unknown;
+      code?: unknown;
+      errno?: unknown;
+      message?: unknown;
+      errors?: Array<{ reason?: unknown; message?: unknown }>;
+      response?: {
+        status?: unknown;
+        data?: {
+          error?: {
+            code?: unknown;
+            status?: unknown;
+            message?: unknown;
+          };
+        };
+      };
+      cause?: unknown;
+    };
+    const codes = [
+      e.status,
+      e.statusCode,
+      e.code,
+      e.errno,
+      e.response?.status,
+      e.response?.data?.error?.code,
+    ];
+    for (const c of codes) {
+      if (
+        c === 429 ||
+        c === "429" ||
+        c === 503 ||
+        c === "503" ||
+        c === "ECONNRESET" ||
+        c === "ETIMEDOUT"
+      ) {
+        return true;
+      }
+    }
+    const statusStr = e.response?.data?.error?.status;
+    if (statusStr === "UNAVAILABLE" || statusStr === "RESOURCE_EXHAUSTED") {
+      return true;
+    }
+    if (Array.isArray(e.errors)) {
+      for (const item of e.errors) {
+        if (
+          item?.reason === "backendError" ||
+          item?.reason === "rateLimitExceeded" ||
+          item?.reason === "quotaExceeded" ||
+          item?.reason === "userRateLimitExceeded"
+        ) {
+          return true;
+        }
+      }
+    }
+    const msg =
+      typeof e.message === "string"
+        ? e.message
+        : typeof e.response?.data?.error?.message === "string"
+          ? e.response.data.error.message
+          : "";
+    if (
+      msg &&
+      /\b(429|503|ECONNRESET|ETIMEDOUT|socket hang up|service unavailable)\b/i.test(
+        msg,
+      )
+    ) {
+      return true;
+    }
+    current = e.cause;
+  }
+  return false;
+}
+
+export async function withSheetsRetry<T>(
+  fn: () => Promise<T>,
+  opts?: SheetsRetryOptions,
+): Promise<T> {
+  const maxRetries = opts?.maxRetries ?? 3;
+  const envBase = process.env.SHEETS_RETRY_BASE_MS;
+  const parsedEnvBase =
+    envBase !== undefined && envBase.trim() !== "" ? Number(envBase) : Number.NaN;
+  const baseDelayMs =
+    opts?.baseDelayMs !== undefined
+      ? opts.baseDelayMs
+      : Number.isFinite(parsedEnvBase) && parsedEnvBase >= 0
+        ? parsedEnvBase
+        : 500;
+  const multipliers = [1, 3, 8];
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (attempt >= maxRetries || !isTransientSheetsError(err)) {
+        throw err;
+      }
+      const factor = multipliers[attempt] ?? Math.pow(3, attempt);
+      const base = Math.max(0, baseDelayMs) * factor;
+      const jitter =
+        base > 0 ? Math.floor(Math.random() * Math.max(1, Math.floor(base * 0.2))) : 0;
+      const waitMs = base + jitter;
+      if (waitMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+    }
+  }
+  throw lastError;
+}
+
 async function callSheets<T>(fn: () => Promise<T>): Promise<T> {
   try {
-    return await fn();
+    return await withSheetsRetry(fn);
   } catch (err) {
     throw toSanitizedSheetsError(err);
   }
@@ -730,16 +946,22 @@ export async function ensureSheetTabs(): Promise<{
       const meta = await callSheets(() =>
         sheets.spreadsheets.get({
           spreadsheetId,
-          fields: "sheets.properties(sheetId,title)",
+          fields: "sheets.properties(sheetId,title,gridProperties.columnCount)",
         }),
       );
 
       sheetIds.clear();
+      const columnCounts = new Map<string, number>();
       for (const s of meta.data.sheets ?? []) {
         const title = s.properties?.title;
         const id = s.properties?.sheetId;
         if (title && typeof id === "number") {
           sheetIds.set(title, id);
+          const colCount = s.properties?.gridProperties?.columnCount;
+          columnCounts.set(
+            title,
+            typeof colCount === "number" && colCount > 0 ? colCount : 26,
+          );
         }
       }
 
@@ -752,7 +974,14 @@ export async function ensureSheetTabs(): Promise<{
             spreadsheetId,
             requestBody: {
               requests: missingTabs.map((title) => ({
-                addSheet: { properties: { title } },
+                addSheet: {
+                  properties: {
+                    title,
+                    gridProperties: {
+                      columnCount: Math.max(26, SHEET_SCHEMAS[title].length),
+                    },
+                  },
+                },
               })),
             },
           }),
@@ -761,10 +990,18 @@ export async function ensureSheetTabs(): Promise<{
           const props = reply.addSheet?.properties;
           if (props?.title && typeof props.sheetId === "number") {
             sheetIds.set(props.title, props.sheetId);
+            const colCount = props.gridProperties?.columnCount;
+            columnCounts.set(
+              props.title,
+              typeof colCount === "number" && colCount > 0
+                ? colCount
+                : Math.max(26, SHEET_SCHEMAS[props.title]?.length ?? 26),
+            );
           }
         }
       }
 
+      const dimensionRequests: sheets_v4.Schema$Request[] = [];
       const headerWrites: sheets_v4.Schema$ValueRange[] = [];
       const modifiedTabs = new Set<string>(missingTabs);
 
@@ -795,7 +1032,11 @@ export async function ensureSheetTabs(): Promise<{
             existing.pop();
           }
 
+          const currentColumnCount = columnCounts.get(tab) ?? 26;
+          let neededCols = expected.length;
+
           if (existing.length === 0) {
+            neededCols = expected.length;
             headerWrites.push({
               range: `${tab}!A1`,
               values: [expected],
@@ -804,6 +1045,7 @@ export async function ensureSheetTabs(): Promise<{
             modifiedTabs.add(tab);
           } else {
             const missingCols = expected.filter((col) => !existing.includes(col));
+            neededCols = Math.max(expected.length, existing.length + missingCols.length);
             if (missingCols.length > 0) {
               const startCol = colToLetter(existing.length + 1);
               headerWrites.push({
@@ -816,7 +1058,31 @@ export async function ensureSheetTabs(): Promise<{
               tabHeaders.set(tab, existing);
             }
           }
+
+          if (currentColumnCount < neededCols) {
+            const sheetId = sheetIds.get(tab);
+            if (typeof sheetId === "number") {
+              dimensionRequests.push({
+                appendDimension: {
+                  sheetId,
+                  dimension: "COLUMNS",
+                  length: neededCols - currentColumnCount,
+                },
+              });
+            }
+          }
         }
+      }
+
+      if (dimensionRequests.length > 0) {
+        await callSheets(() =>
+          sheets.spreadsheets.batchUpdate({
+            spreadsheetId,
+            requestBody: {
+              requests: dimensionRequests,
+            },
+          }),
+        );
       }
 
       if (headerWrites.length > 0) {
@@ -1039,16 +1305,23 @@ export async function appendRows(
     headers.map((h) => (data[h] !== undefined && data[h] !== null ? String(data[h]) : "")),
   );
 
-  await callSheets(() =>
-    sheets.spreadsheets.values.append({
-      spreadsheetId,
-      range: `${tab}!A1`,
-      valueInputOption: "RAW",
-      insertDataOption: "INSERT_ROWS",
-      requestBody: { values: matrix },
-    }),
-  );
-  invalidateSheetCache(tab);
+  const CHUNK_SIZE = 250;
+  try {
+    for (let i = 0; i < matrix.length; i += CHUNK_SIZE) {
+      const chunk = matrix.slice(i, i + CHUNK_SIZE);
+      await callSheets(() =>
+        sheets.spreadsheets.values.append({
+          spreadsheetId,
+          range: `${tab}!A1`,
+          valueInputOption: "RAW",
+          insertDataOption: "INSERT_ROWS",
+          requestBody: { values: chunk },
+        }),
+      );
+    }
+  } finally {
+    invalidateSheetCache(tab);
+  }
 
   return matrix.map((rowValues) => {
     const saved: Record<string, string> = {};
@@ -1132,15 +1405,21 @@ export async function updateRowByKey(
   return saved;
 }
 
-/**
- * Update many rows of one tab (matched by id) with a single read and a single
- * batched write. Returns the number of rows updated.
- */
-export async function updateRowsByIds(
+export async function batchUpdateRowsByKey(
   tab: string,
-  updatesById: Map<string, Record<string, unknown>>,
+  keyColumn: string,
+  updates: Array<{ key: string; patch: Record<string, unknown> }>,
 ): Promise<number> {
-  if (updatesById.size === 0) return 0;
+  if (updates.length === 0) return 0;
+  const patchByKey = new Map<string, Record<string, unknown>>();
+  for (const u of updates) {
+    const k = String(u.key).trim();
+    if (!k) continue;
+    const prev = patchByKey.get(k);
+    patchByKey.set(k, prev ? { ...prev, ...u.patch } : { ...u.patch });
+  }
+  if (patchByKey.size === 0) return 0;
+
   await ensureSheetTabs();
   const sheets = getSheetsClient();
   const spreadsheetId = getSpreadsheetId();
@@ -1148,31 +1427,77 @@ export async function updateRowsByIds(
     sheets.spreadsheets.values.get({ spreadsheetId, range: `${tab}!A:ZZ` }),
   );
   const values = res.data.values ?? [];
-  const headers = (values[0] ?? []).map((h) => String(h ?? "").trim());
-  const idIdx = headers.indexOf("id");
-  if (idIdx === -1) throw new Error(`Tab ${tab} does not have an id column.`);
+  if (values.length <= 1) return 0;
+
+  const rawRow1 = (values[0] ?? []).map((h) => String(h ?? "").trim());
+  while (rawRow1.length > 0 && rawRow1[rawRow1.length - 1] === "") {
+    rawRow1.pop();
+  }
+  const headers = rawRow1.length > 0 ? rawRow1 : await getTabHeaders(tab);
+  if (headers.some(Boolean)) {
+    tabHeaders.set(tab, headers);
+  }
+  const keyIndex = headers.indexOf(keyColumn);
+  if (keyIndex === -1) {
+    throw new Error(`Tab ${tab} does not have a ${keyColumn} column.`);
+  }
+
   const endCol = colToLetter(Math.max(1, headers.length));
   const data: sheets_v4.Schema$ValueRange[] = [];
   for (let i = 1; i < values.length; i++) {
     const row = values[i] ?? [];
-    const upd = updatesById.get(String(row[idIdx] ?? "").trim());
-    if (!upd) continue;
+    const rowKey = String(row[keyIndex] ?? "").trim();
+    if (!rowKey) continue;
+    const patch = patchByKey.get(rowKey);
+    if (!patch) continue;
+    const sheetRowNumber = i + 1;
     const merged = headers.map((h, c) =>
-      h && h in upd
-        ? upd[h] !== undefined && upd[h] !== null ? String(upd[h]) : ""
-        : row[c] !== undefined && row[c] !== null ? String(row[c]) : "",
+      h && h in patch
+        ? patch[h] !== undefined && patch[h] !== null
+          ? String(patch[h])
+          : ""
+        : row[c] !== undefined && row[c] !== null
+          ? String(row[c])
+          : "",
     );
-    data.push({ range: `${tab}!A${i + 1}:${endCol}${i + 1}`, values: [merged] });
+    data.push({
+      range: `${tab}!A${sheetRowNumber}:${endCol}${sheetRowNumber}`,
+      values: [merged],
+    });
   }
   if (data.length === 0) return 0;
-  await callSheets(() =>
-    sheets.spreadsheets.values.batchUpdate({
-      spreadsheetId,
-      requestBody: { valueInputOption: "RAW", data },
-    }),
-  );
-  invalidateSheetCache(tab);
+
+  const CHUNK_SIZE = 200;
+  try {
+    for (let i = 0; i < data.length; i += CHUNK_SIZE) {
+      const chunk = data.slice(i, i + CHUNK_SIZE);
+      await callSheets(() =>
+        sheets.spreadsheets.values.batchUpdate({
+          spreadsheetId,
+          requestBody: { valueInputOption: "RAW", data: chunk },
+        }),
+      );
+    }
+  } finally {
+    invalidateSheetCache(tab);
+  }
   return data.length;
+}
+
+/**
+ * Update many rows of one tab (matched by id) with a single read and batched
+ * writes. Returns the number of rows updated.
+ */
+export async function updateRowsByIds(
+  tab: string,
+  updatesById: Map<string, Record<string, unknown>>,
+): Promise<number> {
+  if (updatesById.size === 0) return 0;
+  const updates: Array<{ key: string; patch: Record<string, unknown> }> = [];
+  for (const [key, patch] of updatesById.entries()) {
+    updates.push({ key, patch });
+  }
+  return batchUpdateRowsByKey(tab, "id", updates);
 }
 
 export async function updateRowById(

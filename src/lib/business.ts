@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { normalizeStage } from "./model";
 import {
   createClient,
   findClientByPhoneOrEmail,
@@ -228,7 +229,7 @@ export async function assignableTeam(location = ""): Promise<MemberRow[]> {
   const allLeads = await listLeads();
   const counts = new Map<number, number>();
   for (const lead of allLeads) {
-    if (lead.stage !== "Deal closed") {
+    if (!["Deal closed", "Cancelled", "On hold"].includes(normalizeStage(lead.stage))) {
       counts.set(lead.memberId, (counts.get(lead.memberId) ?? 0) + 1);
     }
   }

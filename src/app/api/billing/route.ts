@@ -18,7 +18,7 @@ import {
   previewNumbers,
   validateSettings,
 } from "@/lib/invoice-numbering";
-import { RECEIPT_MODES } from "@/lib/operations-model";
+import { QUOTATION_STATUSES, RECEIPT_MODES } from "@/lib/operations-model";
 import {
   invalidateSheetCache,
   isSheetQuotaError,
@@ -29,6 +29,7 @@ import {
 } from "@/lib/sheets-db";
 import {
   addAudit,
+  bookUnitAtomic,
   createInvoice,
   createReceipt,
   deleteInvoice,
@@ -39,12 +40,18 @@ import {
   findInvoiceByNumber,
   findQuotationById,
   findReceiptById,
+  findUnitById,
   listCommissionAgreements,
+  listInvoices,
+  listLeads,
   listProperties,
   listQuotations,
   listReceiptsByInvoiceId,
+  listUnits,
   rowToReceipt,
   saveInvoiceSettingsToSheet,
+  UnitConflictError,
+  UnitStoreError,
   updateInvoice,
   updateQuotation,
 } from "@/lib/sheets-store";
@@ -171,6 +178,17 @@ export async function POST(req: NextRequest) {
             commissionInvoiceId: null,
             updatedAt: now,
           });
+          if (q.unitId) {
+            await withSheetLock("tab:Units", async () => {
+              const u = await findUnitById(q.unitId!);
+              if (u && u.commissionStatus === "Invoiced") {
+                await updateRowById("Units", String(u.id), {
+                  commission_status: "Accrued",
+                  updated_at: now,
+                });
+              }
+            });
+          }
         }
       }
     };
@@ -483,20 +501,30 @@ export async function POST(req: NextRequest) {
 
       await withSheetLock("billing", async () => {
         invalidateSheetCache();
-        const [{ quotations: allQuotes }, propertyRows, agreementRows] =
-          await Promise.all([
-            listQuotations(),
-            listProperties(),
-            listCommissionAgreements(),
-          ]);
+        const [
+          { quotations: allQuotes },
+          propertyRows,
+          agreementRows,
+          unitRows,
+          leadRows,
+          { invoices: allInvoices },
+        ] = await Promise.all([
+          listQuotations(),
+          listProperties(),
+          listCommissionAgreements(),
+          listUnits(),
+          listLeads(),
+          listInvoices(),
+        ]);
         const idSet = new Set(ids);
-        const quoteRows = allQuotes.filter((q) => idSet.has(q.id));
         const lines = commissionLines({
-          quotations: quoteRows,
+          quotations: allQuotes,
           properties: propertyRows,
           agreements: agreementRows,
-          invoices: [],
-        });
+          invoices: allInvoices,
+          units: unitRows,
+          leads: leadRows,
+        }).filter((l) => idSet.has(l.quote.id));
         requireCondition(
           lines.length === ids.length,
           "Every selected booking must be an accepted sale of this developer’s inventory.",
@@ -507,17 +535,35 @@ export async function POST(req: NextRequest) {
             `${l.quote.reference} belongs to a different developer.`,
           );
           requireCondition(
-            l.agreement,
-            `${l.quote.reference} has no active agreement covering its booking date.`,
+            l.agreement && l.status !== "Not eligible",
+            `${l.quote.reference} is not eligible for commission (no active agreement covering its booking date).`,
           );
           requireCondition(
-            !l.quote.commissionInvoiceId,
+            l.status !== "Pending milestone",
+            `${l.quote.reference} payout trigger (${l.agreement.payoutTrigger}) is not yet met (Pending milestone).`,
+            409,
+          );
+          requireCondition(
+            !l.quote.commissionInvoiceId &&
+              !l.invoiceId &&
+              l.status !== "Invoiced" &&
+              l.status !== "Received",
             `${l.quote.reference} is already on a commission invoice.`,
+            409,
           );
         }
         const terms = Math.max(
           ...lines.map((l) => l.agreement!.paymentTermsDays),
         );
+        const totalTds = lines.reduce((n, l) => n + l.tds, 0);
+        const totalNetReceivable = lines.reduce(
+          (n, l) => n + l.netReceivable,
+          0,
+        );
+        const tdsNote =
+          totalTds > 0
+            ? ` TDS u/s 194H: ₹${totalTds.toLocaleString("en-IN")} (Net receivable: ₹${totalNetReceivable.toLocaleString("en-IN")}).`
+            : "";
         const number = await nextNumber("invoice");
         const now = new Date().toISOString();
         const { invoice: created } = await createInvoice(
@@ -539,7 +585,7 @@ export async function POST(req: NextRequest) {
             taxTotal: 0,
             total: 0,
             amountPaid: 0,
-            notes: `Commission for ${lines.length} unit${lines.length === 1 ? "" : "s"} sold under the developer partner agreement (${lines[0].agreement!.payoutTrigger.toLowerCase()}).`,
+            notes: `Commission for ${lines.length} unit${lines.length === 1 ? "" : "s"} sold under the developer partner agreement (${lines[0].agreement!.payoutTrigger.toLowerCase()}).${tdsNote}`,
             template: (await getInvoiceSettings()).template,
             discount: 0,
             roundOff: 0,
@@ -557,24 +603,46 @@ export async function POST(req: NextRequest) {
         );
         const calc = await writeItems(
           created.id,
-          lines.map((l) => ({
-            description: `Commission ${(l.rateBps / 100).toFixed(2)}% of ${l.agreement!.basis.toLowerCase()} — ${l.property.projectName || l.property.name} (${l.quote.reference})`,
-            quantity: 1,
-            rate: l.commission,
-            gstBps: l.agreement!.gstBps,
-            quotationId: l.quote.id,
-          })),
+          lines.map((l) => {
+            const ag = l.agreement!;
+            const unitSuffix = l.unitNumber ? ` · Unit ${l.unitNumber}` : "";
+            const tdsSuffix =
+              l.tds > 0
+                ? ` · TDS u/s 194H: ₹${l.tds.toLocaleString("en-IN")}`
+                : "";
+            const rateLabel =
+              ag.commissionType === "Flat"
+                ? `Flat commission`
+                : `Commission ${(l.rateBps / 100).toFixed(2)}% of ${ag.basis.toLowerCase()}`;
+            return {
+              description: `${rateLabel} — ${l.property.projectName || l.property.name}${unitSuffix} (${l.quote.reference})${tdsSuffix}`,
+              quantity: 1,
+              rate: l.commission,
+              gstBps: ag.gstBps,
+              quotationId: l.quote.id,
+            };
+          }),
         );
         await updateInvoice(created.id, {
           subtotal: calc.subtotal,
           taxTotal: calc.taxTotal,
           total: calc.total,
         });
-        for (const qId of ids) {
-          await updateQuotation(qId, {
+        for (const l of lines) {
+          await updateQuotation(l.quote.id, {
             commissionInvoiceId: created.id,
             updatedAt: now,
           });
+          if (l.unitId) {
+            await withSheetLock("tab:Units", async () => {
+              await updateRowById("Units", String(l.unitId), {
+                commission_status: "Invoiced",
+                commission_amount: l.commission,
+                agreement_id: l.agreement!.id,
+                updated_at: now,
+              });
+            });
+          }
         }
         id = created.id;
         message = `Commission invoice ${created.number} raised to ${dev.name}`;
@@ -582,6 +650,100 @@ export async function POST(req: NextRequest) {
           "Commission invoiced",
           `${created.number} · ${dev.name} · ${lines.length} bookings.`,
         );
+      });
+    } else if (action === "quotation.status") {
+      ctx.allow("manageBilling");
+      await withSheetLock("billing", async () => {
+        invalidateSheetCache();
+        const found = await findQuotationById(
+          numberInput(p.id ?? p.quotationId, "Quotation", 1),
+        );
+        requireCondition(found, "Quotation not found.", 404);
+        const quote = found.quotation;
+        await ctx.client(quote.clientId);
+        requireCondition(
+          QUOTATION_STATUSES.includes(p.status),
+          "Choose a valid quotation stage.",
+        );
+        const allowed: Record<string, string[]> = {
+          Draft: ["Shared", "Accepted", "Expired", "Cancelled"],
+          Shared: ["Accepted", "Expired", "Cancelled"],
+          Accepted: ["Cancelled"],
+          Invoiced: [],
+          Expired: ["Draft"],
+          Cancelled: ["Draft"],
+        };
+        requireCondition(
+          p.status !== "Invoiced",
+          "Use “Convert to invoice” to invoice a quotation.",
+        );
+        requireCondition(
+          p.status === quote.status || allowed[quote.status]?.includes(p.status),
+          "That quotation stage change is not available.",
+        );
+
+        const targetUnitId =
+          quote.unitId ??
+          (p.unitId !== undefined && p.unitId !== null && p.unitId !== ""
+            ? numberInput(p.unitId, "Unit", 1)
+            : null);
+
+        if (p.status === "Accepted" && quote.status !== "Accepted" && targetUnitId) {
+          const unit = await findUnitById(targetUnitId);
+          requireCondition(unit, "Unit not found.", 404);
+          const expectedLockVersion =
+            p.expectedLockVersion !== undefined &&
+            p.expectedLockVersion !== null &&
+            p.expectedLockVersion !== ""
+              ? numberInput(p.expectedLockVersion, "Lock version", 1)
+              : undefined;
+
+          if (unit.status === "Booked" && unit.quotationId === quote.id) {
+            if (
+              expectedLockVersion !== undefined &&
+              unit.lockVersion !== expectedLockVersion
+            ) {
+              throw new UnitConflictError(
+                `Unit lock version mismatch (expected ${expectedLockVersion}, found ${unit.lockVersion}).`,
+              );
+            }
+          } else {
+            const explicitLeadId =
+              p.leadId !== undefined && p.leadId !== null && p.leadId !== ""
+                ? numberInput(p.leadId, "Lead", 1)
+                : undefined;
+            const leadId =
+              explicitLeadId ??
+              (await listLeads()).find((l) => l.clientId === quote.clientId)
+                ?.id;
+            requireCondition(
+              leadId,
+              "Link a buyer lead to this client before accepting a unit-linked quotation.",
+            );
+            await bookUnitAtomic({
+              unitId: targetUnitId,
+              leadId,
+              clientId: quote.clientId,
+              quotationId: quote.id,
+              agreementValue: quote.propertyValue || undefined,
+              expectedLockVersion,
+              actorId: ctx.user.id,
+            });
+          }
+        }
+
+        await updateQuotation(quote.id, {
+          status: p.status,
+          ...(targetUnitId && !quote.unitId ? { unitId: targetUnitId } : {}),
+          invoiceNumber: quote.invoiceNumber,
+          updatedAt: new Date().toISOString(),
+        });
+        id = quote.id;
+        await log(
+          "Quotation status updated",
+          `${quote.reference} changed from ${quote.status} to ${p.status}.`,
+        );
+        message = `Quotation ${String(p.status).toLowerCase()}`;
       });
     } else if (action === "invoice.cancel") {
       finance();
@@ -754,6 +916,9 @@ export async function POST(req: NextRequest) {
         { error: SHEET_QUOTA_ERROR_MESSAGE },
         { status: 429 },
       );
+    }
+    if (error instanceof UnitStoreError) {
+      return Response.json({ error: error.message }, { status: error.status });
     }
     return financeFailure(error);
   }

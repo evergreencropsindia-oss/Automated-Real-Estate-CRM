@@ -1,7 +1,36 @@
 import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import type * as schema from "@/db/schema";
-import { categoryOf } from "./model";
+import {
+  categoryOf,
+  normalizeStage,
+  type Activity,
+  type AuditEntry,
+  type BusinessProfile,
+  type Client,
+  type FollowUp,
+  type Integration,
+  type Lead,
+  type Member,
+  type Property,
+  type Settings,
+  type StageChange,
+  type Visit,
+} from "./model";
+import type {
+  Agreement,
+  Developer,
+  Invoice,
+  InvoiceItem,
+  Receipt,
+} from "./finance-model";
+import type {
+  FinanceEvent,
+  Lender,
+  LoanApplication,
+  LoanProfile,
+  VaultDocument,
+} from "./loan-model";
+import { UNIT_COLLECTION_MILESTONES } from "./operations-model";
 import {
   adminPermission,
   defaultPermission,
@@ -12,6 +41,7 @@ import {
 import {
   appendRow,
   appendRows,
+  batchUpdateRowsByKey,
   deleteRowById,
   deleteRowsWhere,
   ensureSheetTabs,
@@ -20,51 +50,149 @@ import {
   sheetsConfigured,
   updateRowById,
   updateRowByKey,
+  updateRowsByIds,
   withSheetLock,
 } from "./sheets-db";
+import { rowToUnit, type UnitView } from "./units-model";
 
 const deriveScrypt = promisify(scrypt);
 
 export const BLOB_CHUNK_SIZE = 40_000;
 
-export type MemberRow = typeof schema.members.$inferSelect;
-export type ClientRow = typeof schema.clients.$inferSelect;
-export type LeadRow = typeof schema.leads.$inferSelect;
-export type PropertyRow = typeof schema.properties.$inferSelect;
-export type VisitRow = typeof schema.visits.$inferSelect;
-export type ActivityRow = typeof schema.activities.$inferSelect;
-export type StageChangeRow = typeof schema.stageChanges.$inferSelect;
-export type SettingsRow = typeof schema.settings.$inferSelect;
-export type BusinessRow = typeof schema.business.$inferSelect;
-export type IntegrationRow = typeof schema.integrations.$inferSelect;
-export type AuditRow = typeof schema.audit.$inferSelect;
-export type PermissionRow = typeof schema.permissions.$inferSelect;
-export type LoanProfileRow = typeof schema.loanProfiles.$inferSelect;
-export type LenderRow = typeof schema.lenders.$inferSelect;
-export type LoanApplicationRow = typeof schema.loanApplications.$inferSelect;
-export type VaultDocumentMeta = Omit<
-  typeof schema.vaultDocuments.$inferSelect,
-  "payload" | "checksum"
->;
+export type MemberRow = Member;
+export type ClientRow = Client;
+export type LeadRow = Lead;
+export type PropertyRow = Property;
+export type VisitRow = Visit;
+export type ActivityRow = Activity;
+export type StageChangeRow = StageChange;
+export type SettingsRow = Settings;
+export type BusinessRow = Omit<BusinessProfile, "completion">;
+export type IntegrationRow = Integration;
+export type AuditRow = AuditEntry;
+export type PermissionRow = Permission;
+export type LoanProfileRow = LoanProfile;
+export type LenderRow = Lender;
+export type LoanApplicationRow = LoanApplication;
+export type VaultDocumentMeta = VaultDocument;
 export type VaultDocumentRecord = VaultDocumentMeta & {
   checksum: string;
   chunkCount: number;
 };
-export type FinanceEventRow = typeof schema.financeEvents.$inferSelect;
-export type DeveloperRow = typeof schema.developers.$inferSelect;
-export type CommissionAgreementRow =
-  typeof schema.commissionAgreements.$inferSelect;
-export type QuotationRow = typeof schema.quotations.$inferSelect;
-export type QuotationItemRow = typeof schema.quotationItems.$inferSelect;
-export type InvoiceRow = typeof schema.invoices.$inferSelect;
-export type InvoiceItemRow = typeof schema.invoiceItems.$inferSelect;
-export type ReceiptRow = typeof schema.receipts.$inferSelect;
-export type TaskRow = typeof schema.tasks.$inferSelect;
-export type DealTaskRow = typeof schema.dealTasks.$inferSelect;
-export type WorksheetRow = typeof schema.worksheets.$inferSelect;
-export type WorksheetDeliveryRow =
-  typeof schema.worksheetDeliveries.$inferSelect;
-export type ReraProjectRow = typeof schema.reraProjects.$inferSelect & {
+export type FinanceEventRow = FinanceEvent;
+export type DeveloperRow = Developer & {
+  phones?: string;
+  source?: string;
+  lastImportedAt?: string;
+};
+export type CommissionAgreementRow = Agreement & {
+  agreementRef?: string;
+  renewalNoticeDays?: number;
+  exclusive?: boolean;
+  documentUrl?: string;
+};
+export interface QuotationRow {
+  id: number;
+  reference: string;
+  clientId: number;
+  propertyId: number | null;
+  lenderId: number | null;
+  vertical: string;
+  status: string;
+  propertyValue: number;
+  loanAmount: number;
+  subtotal: number;
+  taxTotal: number;
+  grandTotal: number;
+  cashRequirement: number;
+  invoiceNumber: string;
+  invoiceId: number | null;
+  commissionInvoiceId: number | null;
+  validUntil: string | null;
+  note: string;
+  createdById: number | null;
+  createdAt: string;
+  updatedAt: string;
+  unitId?: number | null;
+  basePrice?: number;
+}
+export interface QuotationItemRow {
+  id: number;
+  quotationId: number;
+  category: string;
+  label: string;
+  detail: string;
+  amount: number;
+  gstBps: number;
+  sortOrder: number;
+}
+export type InvoiceRow = Invoice;
+export type InvoiceItemRow = InvoiceItem;
+export type ReceiptRow = Receipt;
+export interface TaskRow {
+  id: number;
+  code: string;
+  title: string;
+  category: string;
+  priority: string;
+  status: string;
+  assigneeId: number | null;
+  clientId: number | null;
+  relatedType: string;
+  dueAt: string | null;
+  note: string;
+  completedAt: string | null;
+  createdById: number | null;
+  createdAt: string;
+  relatedId?: number | null;
+}
+export interface DealTaskRow {
+  id: number;
+  code: string;
+  leadId: number;
+  clientId: number | null;
+  assigneeId: number | null;
+  stage: string;
+  title: string;
+  status: string;
+  priority: string;
+  dueAt: string | null;
+  note: string;
+  createdById: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export interface WorksheetRow {
+  id: number;
+  workDate: string;
+  summary: string;
+  createdById: number | null;
+  createdAt: string;
+}
+export interface WorksheetDeliveryRow {
+  id: number;
+  worksheetId: number;
+  memberId: number;
+  status: string;
+  body: string;
+  createdAt: string;
+}
+export interface ReraProjectRow {
+  id: number;
+  registrationNumber: string;
+  projectName: string;
+  promoter: string;
+  district: string;
+  taluka: string;
+  location: string;
+  projectType: string;
+  registrationDate: string | null;
+  status: string;
+  statusFlags: string;
+  sourceUrl: string;
+  dataSource: string;
+  leadId: number | null;
+  createdAt: string;
   pincode: string;
   area: string;
   promoterPhone: string;
@@ -72,13 +200,71 @@ export type ReraProjectRow = typeof schema.reraProjects.$inferSelect & {
   completionDate: string;
   totalUnits: string;
   developerId: number | null;
-};
-export type PartnerProfileRow = typeof schema.partnerProfiles.$inferSelect;
-export type PropertyPhotoMeta = Omit<
-  typeof schema.propertyPhotos.$inferSelect,
-  "payload" | "uploadedById"
->;
-export type InvoiceSettingsRow = typeof schema.invoiceSettings.$inferSelect;
+  projectStatus: string;
+  importBatchId: string;
+  updatedAt: string;
+}
+export interface PartnerProfileRow {
+  id: number;
+  memberId: number;
+  firmName: string;
+  partnerType: string;
+  gstin: string;
+  region: string;
+  districts: string;
+  verticals: string;
+  commissionBps: number;
+  about: string;
+  status: string;
+  updatedAt: string;
+}
+export interface PropertyPhotoMeta {
+  id: number;
+  propertyId: number;
+  name: string;
+  mimeType: string;
+  size: number;
+  caption: string;
+  sortOrder: number;
+  isCover: boolean;
+  createdAt: string;
+}
+export interface InvoiceSettingsRow {
+  id: number;
+  prefix: string;
+  separator: string;
+  includeYear: boolean;
+  yearFormat: string;
+  padding: number;
+  nextNumber: number;
+  template: string;
+  accent: string;
+  footerNote: string;
+  bankDetails: string;
+  paymentTerms: string;
+  signatureName: string;
+  showSignature: boolean;
+  showTaxBreakup: boolean;
+  updatedAt: string;
+}
+export type FollowUpRow = FollowUp;
+export type UnitRow = UnitView;
+export interface ReraImportLogRow {
+  id: number;
+  batchId: string;
+  fileName: string;
+  uploadedById: number | null;
+  startedAt: string;
+  rowsTotal: number;
+  inserted: number;
+  merged: number;
+  skipped: number;
+  failed: number;
+  status: string;
+  errorLogJson: string;
+  fileType: string;
+  actorName: string;
+}
 
 export type ReraUpsertInput = {
   registrationNumber: string;
@@ -93,6 +279,15 @@ export type ReraUpsertInput = {
   statusFlags?: string;
   sourceUrl?: string;
   dataSource?: string;
+  pincode?: string;
+  area?: string;
+  promoterPhone?: string;
+  promoterEmail?: string;
+  completionDate?: string;
+  totalUnits?: string;
+  developerId?: number | null;
+  projectStatus?: string;
+  importBatchId?: string;
 };
 
 export function numVal(v: string | undefined | null, fallback = 0): number {
@@ -611,18 +806,42 @@ function clientToSheetRecord(c: Partial<ClientRow> & { id?: number }): Record<st
   return out;
 }
 
+function parseIdList(raw: string | undefined | null): number[] {
+  if (!raw || !raw.trim()) return [];
+  const s = raw.trim();
+  let items: unknown[] = [];
+  if (s.startsWith("[")) {
+    const parsed = parseJson<unknown[]>(s, []);
+    if (Array.isArray(parsed)) items = parsed;
+  } else {
+    items = s.split(/[\s,;]+/).filter(Boolean);
+  }
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const item of items) {
+    const n = Number(item);
+    if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
+  }
+  return out;
+}
+
 export function rowToLead(
   r: Record<string, string>,
   idx = 0,
   fallbackMemberId = 1,
 ): LeadRow {
+  const unitId = intOrNull(r.unit_id);
+  const activeUnitId = intOrNull(r.active_unit_id) ?? unitId;
   return {
     id: numVal(r.id, idx + 1),
     name: r.name || "",
     email: (r.email || "").trim().toLowerCase(),
     phone: r.phone || "",
     source: r.source || "Website",
-    stage: r.stage || "New",
+    stage: normalizeStage(r.stage || "New"),
     budget: numVal(r.budget, 0),
     location: r.location || r.property_interest || "",
     beds: numVal(r.beds, 0),
@@ -638,6 +857,14 @@ export function rowToLead(
     lastInboundAt: isoOrNull(r.last_inbound_at),
     lastContactAt: isoOrNull(r.last_contact_at),
     lastFollowupAt: isoOrNull(r.last_followup_at),
+    stageUpdatedAt: isoOrNull(r.stage_updated_at),
+    shortlistedPropertyIds: parseIdList(r.shortlisted_property_ids),
+    activeUnitId,
+    nextFollowupAt: isoOrNull(r.next_followup_at),
+    lostReason: r.lost_reason || "",
+    unitId: unitId ?? activeUnitId,
+    bookingDate: isoOrNull(r.booking_date),
+    closedAt: isoOrNull(r.closed_at),
   };
 }
 
@@ -667,6 +894,16 @@ function leadToSheetRecord(l: Partial<LeadRow> & { id?: number }): Record<string
   if (l.lastInboundAt !== undefined) out.last_inbound_at = l.lastInboundAt ?? "";
   if (l.lastContactAt !== undefined) out.last_contact_at = l.lastContactAt ?? "";
   if (l.lastFollowupAt !== undefined) out.last_followup_at = l.lastFollowupAt ?? "";
+  if (l.stageUpdatedAt !== undefined) out.stage_updated_at = l.stageUpdatedAt ?? "";
+  if (l.shortlistedPropertyIds !== undefined) {
+    out.shortlisted_property_ids = JSON.stringify(l.shortlistedPropertyIds);
+  }
+  if (l.activeUnitId !== undefined) out.active_unit_id = l.activeUnitId ?? "";
+  if (l.nextFollowupAt !== undefined) out.next_followup_at = l.nextFollowupAt ?? "";
+  if (l.lostReason !== undefined) out.lost_reason = l.lostReason ?? "";
+  if (l.unitId !== undefined) out.unit_id = l.unitId ?? "";
+  if (l.bookingDate !== undefined) out.booking_date = l.bookingDate ?? "";
+  if (l.closedAt !== undefined) out.closed_at = l.closedAt ?? "";
   return out;
 }
 
@@ -778,6 +1015,15 @@ export function rowToStageChange(r: Record<string, string>, idx = 0): StageChang
     reason: r.reason || "",
     actorId: intOrNull(r.actor_id),
     createdAt: isoVal(r.created_at),
+    propertyId: intOrNull(r.property_id),
+    unitId: intOrNull(r.unit_id),
+    checklistJson: r.checklist_json || "",
+    durationHours:
+      r.duration_hours !== undefined && r.duration_hours !== ""
+        ? numVal(r.duration_hours, 0)
+        : null,
+    note: r.note || "",
+    nextFollowupAt: isoOrNull(r.next_followup_at),
   };
 }
 
@@ -809,6 +1055,7 @@ export function rowToTask(r: Record<string, string>, idx = 0): TaskRow {
     completedAt: isoOrNull(r.completed_at),
     createdById: intOrNull(r.created_by_id),
     createdAt: isoVal(r.created_at),
+    relatedId: intOrNull(r.related_id),
   };
 }
 
@@ -864,6 +1111,8 @@ export function rowToQuotation(
     createdById: intOrNull(r.created_by_id),
     createdAt: created,
     updatedAt: isoVal(r.updated_at, created),
+    unitId: intOrNull(r.unit_id),
+    basePrice: numVal(r.base_price, 0),
   };
   const rawItems = parseJson<Partial<QuotationItemRow>[]>(r.items_json, []);
   const items: QuotationItemRow[] = (Array.isArray(rawItems) ? rawItems : []).map(
@@ -986,6 +1235,13 @@ export function rowToDeveloper(r: Record<string, string>, idx = 0): DeveloperRow
     notes: r.notes || "",
     partnerSince: isoOrNull(r.partner_since) ?? created,
     createdAt: created,
+    district: r.district || "",
+    pincode: r.pincode || "",
+    dataSource: r.data_source || r.source || "",
+    updatedAt: isoVal(r.updated_at, created),
+    phones: r.phones || "",
+    source: r.source || "",
+    lastImportedAt: isoOrNull(r.last_imported_at) ?? "",
   };
 }
 
@@ -994,6 +1250,11 @@ export function rowToCommissionAgreement(
   idx = 0,
 ): CommissionAgreementRow {
   const created = isoVal(r.created_at);
+  const rawTrigger = (r.payout_trigger || "").trim();
+  const payoutTrigger =
+    !rawTrigger || rawTrigger === "On registration"
+      ? "On agreement registration"
+      : rawTrigger;
   return {
     id: numVal(r.id, idx + 1),
     memberId: intOrNull(r.member_id),
@@ -1006,12 +1267,29 @@ export function rowToCommissionAgreement(
     effectiveFrom: isoVal(r.effective_from, created),
     validTo: isoOrNull(r.valid_to),
     basis: r.basis || "Agreement value",
-    payoutTrigger: r.payout_trigger || "On registration",
+    payoutTrigger,
     paymentTermsDays: numVal(r.payment_terms_days, 30),
     terms: r.terms || "",
     notes: r.notes || "",
     createdAt: created,
     updatedAt: isoVal(r.updated_at, created),
+    mandateType: r.mandate_type || "Open",
+    commissionType: r.commission_type || "Percentage",
+    flatAmount: numVal(r.flat_amount, 0),
+    slabsJson: r.slabs_json || "",
+    tdsBps: numVal(r.tds_bps, 0),
+    documentRef: r.document_ref || "",
+    expiryAlertDays:
+      r.expiry_alert_days !== undefined && r.expiry_alert_days !== ""
+        ? numVal(r.expiry_alert_days, 30)
+        : 30,
+    agreementRef: r.agreement_ref || "",
+    renewalNoticeDays:
+      r.renewal_notice_days !== undefined && r.renewal_notice_days !== ""
+        ? numVal(r.renewal_notice_days, 30)
+        : 30,
+    exclusive: boolVal(r.exclusive, false),
+    documentUrl: r.document_url || "",
   };
 }
 
@@ -1187,6 +1465,9 @@ export function rowToReraProject(
     completionDate: r.completion_date || "",
     totalUnits: r.total_units || "",
     developerId: intOrNull(r.developer_id),
+    projectStatus: r.project_status || "",
+    importBatchId: r.import_batch_id || "",
+    updatedAt: r.updated_at || "",
   };
 }
 
@@ -1262,11 +1543,14 @@ export function extractPermissionsMatrix(
       ? stored.find((p) => p?.role === role)
       : undefined;
     if (!match) return base;
-    const merged: Record<string, unknown> = { role };
+    const merged: PermissionRow = { ...base };
     for (const k of PERMISSION_KEYS) {
-      merged[k] = typeof match[k] === "boolean" ? match[k] : base[k];
+      const key = k as keyof Omit<Permission, "role">;
+      if (typeof match[key] === "boolean") {
+        merged[key] = match[key];
+      }
     }
-    return merged as PermissionRow;
+    return merged;
   });
 }
 
@@ -2198,6 +2482,15 @@ export async function createStageChange(
       reason: input.reason,
       actor_id: input.actorId ?? "",
       created_at: createdAt,
+      note: input.note ?? "",
+      next_followup_at: input.nextFollowupAt ?? "",
+      property_id: input.propertyId ?? "",
+      unit_id: input.unitId ?? "",
+      checklist_json: input.checklistJson ?? "",
+      duration_hours:
+        input.durationHours !== undefined && input.durationHours !== null
+          ? String(input.durationHours)
+          : "",
     });
     return record;
   });
@@ -2293,6 +2586,7 @@ export async function createTask(
       completed_at: record.completedAt ?? "",
       created_by_id: record.createdById ?? "",
       created_at: createdAt,
+      related_id: record.relatedId ?? "",
     });
     return record;
   });
@@ -2315,6 +2609,7 @@ export async function updateTask(
     if (patch.relatedType !== undefined) updates.related_type = patch.relatedType;
     if (patch.note !== undefined) updates.note = patch.note;
     if (patch.completedAt !== undefined) updates.completed_at = patch.completedAt ?? "";
+    if (patch.relatedId !== undefined) updates.related_id = patch.relatedId ?? "";
     const updated = await updateRowById("Tasks", String(id), updates);
     return updated ? rowToTask(updated) : null;
   });
@@ -2448,6 +2743,8 @@ function quotationToSheetRecord(
   if (q.note !== undefined) out.note = q.note;
   if (q.createdById !== undefined) out.created_by_id = q.createdById ?? "";
   if (q.updatedAt !== undefined) out.updated_at = q.updatedAt;
+  if (q.unitId !== undefined) out.unit_id = q.unitId ?? "";
+  if (q.basePrice !== undefined) out.base_price = String(q.basePrice);
   if (items !== undefined) out.items_json = JSON.stringify(items);
   return out;
 }
@@ -2757,6 +3054,13 @@ function developerToSheetRecord(
   if (d.notes !== undefined) out.notes = d.notes;
   if (d.partnerSince !== undefined) out.partner_since = d.partnerSince ?? "";
   if (d.createdAt !== undefined) out.created_at = d.createdAt;
+  if (d.phones !== undefined) out.phones = d.phones;
+  if (d.source !== undefined) out.source = d.source;
+  if (d.lastImportedAt !== undefined) out.last_imported_at = d.lastImportedAt;
+  if (d.district !== undefined) out.district = d.district;
+  if (d.pincode !== undefined) out.pincode = d.pincode;
+  if (d.dataSource !== undefined) out.data_source = d.dataSource;
+  if (d.updatedAt !== undefined) out.updated_at = d.updatedAt;
   return out;
 }
 
@@ -2780,7 +3084,12 @@ export async function createDeveloper(
     const rows = await getRows("Developers");
     const id = nextNumericId(rows);
     const createdAt = input.createdAt ?? new Date().toISOString();
-    const record: DeveloperRow = { ...input, id, createdAt };
+    const record: DeveloperRow = {
+      ...input,
+      id,
+      createdAt,
+      updatedAt: input.updatedAt ?? createdAt,
+    };
     await appendRow("Developers", developerToSheetRecord(record));
     return record;
   });
@@ -2794,7 +3103,10 @@ export async function updateDeveloper(
     const updated = await updateRowById(
       "Developers",
       String(id),
-      developerToSheetRecord(patch),
+      developerToSheetRecord({
+        ...patch,
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      }),
     );
     return updated ? rowToDeveloper(updated) : null;
   });
@@ -2821,12 +3133,28 @@ function agreementToSheetRecord(
   if (a.effectiveFrom !== undefined) out.effective_from = a.effectiveFrom;
   if (a.validTo !== undefined) out.valid_to = a.validTo ?? "";
   if (a.basis !== undefined) out.basis = a.basis;
-  if (a.payoutTrigger !== undefined) out.payout_trigger = a.payoutTrigger;
+  if (a.payoutTrigger !== undefined) {
+    out.payout_trigger =
+      a.payoutTrigger === "On registration"
+        ? "On agreement registration"
+        : a.payoutTrigger;
+  }
   if (a.paymentTermsDays !== undefined) out.payment_terms_days = String(a.paymentTermsDays);
   if (a.terms !== undefined) out.terms = a.terms;
   if (a.notes !== undefined) out.notes = a.notes;
   if (a.createdAt !== undefined) out.created_at = a.createdAt;
   if (a.updatedAt !== undefined) out.updated_at = a.updatedAt;
+  if (a.agreementRef !== undefined) out.agreement_ref = a.agreementRef;
+  if (a.renewalNoticeDays !== undefined) out.renewal_notice_days = String(a.renewalNoticeDays);
+  if (a.exclusive !== undefined) out.exclusive = String(a.exclusive);
+  if (a.documentUrl !== undefined) out.document_url = a.documentUrl;
+  if (a.mandateType !== undefined) out.mandate_type = a.mandateType;
+  if (a.commissionType !== undefined) out.commission_type = a.commissionType;
+  if (a.flatAmount !== undefined) out.flat_amount = String(a.flatAmount);
+  if (a.slabsJson !== undefined) out.slabs_json = a.slabsJson;
+  if (a.tdsBps !== undefined) out.tds_bps = String(a.tdsBps);
+  if (a.documentRef !== undefined) out.document_ref = a.documentRef;
+  if (a.expiryAlertDays !== undefined) out.expiry_alert_days = String(a.expiryAlertDays);
   return out;
 }
 
@@ -3523,62 +3851,156 @@ export async function listReraProjects(): Promise<ReraProjectRow[]> {
     );
 }
 
-export async function upsertReraProjects(
+export async function batchUpsertReraProjects(
   records: ReraUpsertInput[],
-): Promise<{ inserted: number; updated: number }> {
+  opts?: { importMode?: "merge" | "skip_existing"; importBatchId?: string },
+): Promise<{ inserted: number; updated: number; skipped: number }> {
   return withSheetLock("tab:ReraProjects", async () => {
     const existingRows = await getRows("ReraProjects");
     const byReg = new Map<string, Record<string, string>>();
     for (const r of existingRows) {
       const reg = (r.registration_number || "").trim();
-      if (reg) byReg.set(reg, r);
+      if (reg) byReg.set(reg.toUpperCase(), r);
     }
 
     let nextId = nextNumericId(existingRows);
     const toInsert: Record<string, unknown>[] = [];
+    const insertByReg = new Map<string, Record<string, unknown>>();
+    const updatesByReg = new Map<string, { key: string; patch: Record<string, unknown> }>();
     let inserted = 0;
     let updated = 0;
+    let skipped = 0;
     const now = new Date().toISOString();
+    const importMode = opts?.importMode ?? "merge";
 
     for (const rec of records) {
       const reg = rec.registrationNumber.trim();
       if (!reg) continue;
-      const existing = byReg.get(reg);
-      const rowData: Record<string, unknown> = {
-        registration_number: reg,
-        project_name: rec.projectName,
-        promoter: rec.promoter || "",
-        district: rec.district || "",
-        taluka: rec.taluka || "",
-        location: rec.location || rec.taluka || "",
-        project_type: rec.projectType || "Registered project",
-        registration_date: rec.registrationDate || "",
-        status: rec.status || "Registered",
-        status_flags: rec.statusFlags || "",
-        source_url: rec.sourceUrl || "https://maharera.maharashtra.gov.in/",
-        data_source: rec.dataSource || "Configured feed",
-      };
+      const regKey = reg.toUpperCase();
+      const existing = byReg.get(regKey);
+      const batchId = rec.importBatchId || opts?.importBatchId || "";
+
       if (existing) {
-        await updateRowById("ReraProjects", existing.id, rowData);
+        if (importMode === "skip_existing") {
+          skipped++;
+          continue;
+        }
+        const patch: Record<string, unknown> = {
+          updated_at: now,
+        };
+        if (rec.projectName) patch.project_name = rec.projectName;
+        if (rec.promoter) patch.promoter = rec.promoter;
+        if (rec.district) patch.district = rec.district;
+        if (rec.taluka) patch.taluka = rec.taluka;
+        if (rec.location || rec.taluka) patch.location = rec.location || rec.taluka;
+        if (rec.projectType) patch.project_type = rec.projectType;
+        if (rec.registrationDate) patch.registration_date = rec.registrationDate;
+        if (rec.status) patch.status = rec.status;
+        if (rec.statusFlags) patch.status_flags = rec.statusFlags;
+        if (rec.sourceUrl) patch.source_url = rec.sourceUrl;
+        if (rec.dataSource) patch.data_source = rec.dataSource;
+        if (rec.pincode) patch.pincode = rec.pincode;
+        if (rec.area) patch.area = rec.area;
+        if (rec.promoterPhone) patch.promoter_phone = rec.promoterPhone;
+        if (rec.promoterEmail) patch.promoter_email = rec.promoterEmail;
+        if (rec.completionDate) patch.completion_date = rec.completionDate;
+        if (rec.totalUnits) patch.total_units = rec.totalUnits;
+        if (rec.developerId !== undefined && rec.developerId !== null) {
+          patch.developer_id = rec.developerId;
+        }
+        if (rec.projectStatus) patch.project_status = rec.projectStatus;
+        if (batchId) patch.import_batch_id = batchId;
+
+        const prev = updatesByReg.get(regKey);
+        updatesByReg.set(regKey, {
+          key: existing.registration_number.trim(),
+          patch: prev ? { ...prev.patch, ...patch } : patch,
+        });
+        updated++;
+      } else if (insertByReg.has(regKey)) {
+        if (importMode === "skip_existing") {
+          skipped++;
+          continue;
+        }
+        const pendingInsert = insertByReg.get(regKey)!;
+        if (rec.projectName) pendingInsert.project_name = rec.projectName;
+        if (rec.promoter) pendingInsert.promoter = rec.promoter;
+        if (rec.district) pendingInsert.district = rec.district;
+        if (rec.taluka) pendingInsert.taluka = rec.taluka;
+        if (rec.location || rec.taluka) pendingInsert.location = rec.location || rec.taluka;
+        if (rec.projectType) pendingInsert.project_type = rec.projectType;
+        if (rec.registrationDate) pendingInsert.registration_date = rec.registrationDate;
+        if (rec.status) pendingInsert.status = rec.status;
+        if (rec.statusFlags) pendingInsert.status_flags = rec.statusFlags;
+        if (rec.sourceUrl) pendingInsert.source_url = rec.sourceUrl;
+        if (rec.dataSource) pendingInsert.data_source = rec.dataSource;
+        if (rec.pincode) pendingInsert.pincode = rec.pincode;
+        if (rec.area) pendingInsert.area = rec.area;
+        if (rec.promoterPhone) pendingInsert.promoter_phone = rec.promoterPhone;
+        if (rec.promoterEmail) pendingInsert.promoter_email = rec.promoterEmail;
+        if (rec.completionDate) pendingInsert.completion_date = rec.completionDate;
+        if (rec.totalUnits) pendingInsert.total_units = rec.totalUnits;
+        if (rec.developerId !== undefined && rec.developerId !== null) {
+          pendingInsert.developer_id = rec.developerId;
+        }
+        if (rec.projectStatus) pendingInsert.project_status = rec.projectStatus;
+        if (batchId) pendingInsert.import_batch_id = batchId;
+        pendingInsert.updated_at = now;
         updated++;
       } else {
         const id = nextId++;
-        toInsert.push({
-          ...rowData,
+        const rowData: Record<string, unknown> = {
           id,
+          registration_number: reg,
+          project_name: rec.projectName,
+          promoter: rec.promoter || "",
+          district: rec.district || "",
+          taluka: rec.taluka || "",
+          location: rec.location || rec.taluka || "",
+          project_type: rec.projectType || "Registered project",
+          registration_date: rec.registrationDate || "",
+          status: rec.status || "Registered",
+          status_flags: rec.statusFlags || "",
+          source_url: rec.sourceUrl || "https://maharera.maharashtra.gov.in/",
+          data_source: rec.dataSource || "Configured feed",
           lead_id: "",
           created_at: now,
-        });
+          pincode: rec.pincode || "",
+          area: rec.area || "",
+          promoter_phone: rec.promoterPhone || "",
+          promoter_email: rec.promoterEmail || "",
+          completion_date: rec.completionDate || "",
+          total_units: rec.totalUnits || "",
+          developer_id: rec.developerId ?? "",
+          import_batch_id: batchId,
+          updated_at: now,
+          project_status: rec.projectStatus || "",
+        };
+        toInsert.push(rowData);
+        insertByReg.set(regKey, rowData);
         inserted++;
       }
     }
 
+    if (updatesByReg.size > 0) {
+      await batchUpdateRowsByKey(
+        "ReraProjects",
+        "registration_number",
+        Array.from(updatesByReg.values()),
+      );
+    }
     if (toInsert.length > 0) {
       await appendRows("ReraProjects", toInsert);
     }
 
-    return { inserted, updated };
+    return { inserted, updated, skipped };
   });
+}
+
+export async function upsertReraProjects(
+  records: ReraUpsertInput[],
+): Promise<{ inserted: number; updated: number; skipped?: number }> {
+  return batchUpsertReraProjects(records);
 }
 
 export async function updateReraProject(
@@ -3586,9 +4008,13 @@ export async function updateReraProject(
   patch: Partial<ReraProjectRow>,
 ): Promise<ReraProjectRow | null> {
   return withSheetLock("tab:ReraProjects", async () => {
-    const updates: Record<string, unknown> = {};
+    const updates: Record<string, unknown> = {
+      updated_at: patch.updatedAt ?? new Date().toISOString(),
+    };
     if (patch.leadId !== undefined) updates.lead_id = patch.leadId ?? "";
     if (patch.status !== undefined) updates.status = patch.status;
+    if (patch.projectStatus !== undefined) updates.project_status = patch.projectStatus;
+    if (patch.developerId !== undefined) updates.developer_id = patch.developerId ?? "";
     const updated = await updateRowById("ReraProjects", String(id), updates);
     return updated ? rowToReraProject(updated) : null;
   });
@@ -3712,5 +4138,928 @@ export async function allocateNextDealCode(at = new Date()): Promise<string> {
     }
     dealCodeWatermark.set(prefix, seq);
     return code;
+  });
+}
+
+// ============================================================================
+// FollowUps CRUD
+// ============================================================================
+
+export function rowToFollowUp(
+  r: Record<string, string>,
+  idx = 0,
+): FollowUpRow {
+  const created = isoVal(r.created_at);
+  return {
+    id: numVal(r.id, idx + 1),
+    leadId: numVal(r.lead_id, 0),
+    clientId: intOrNull(r.client_id),
+    assigneeId: intOrNull(r.assignee_id),
+    kind: r.kind || "Call",
+    title: r.title || "",
+    scheduledAt: isoVal(r.scheduled_at),
+    remindBeforeMins:
+      r.remind_before_mins !== undefined && r.remind_before_mins !== ""
+        ? numVal(r.remind_before_mins, 30)
+        : 30,
+    status: r.status || "Scheduled",
+    snoozedUntil: isoOrNull(r.snoozed_until),
+    snoozeCount: numVal(r.snooze_count, 0),
+    stageAtCreation: r.stage_at_creation || "",
+    note: r.note || "",
+    outcome: r.outcome || "",
+    completedAt: isoOrNull(r.completed_at),
+    createdById: intOrNull(r.created_by_id),
+    createdAt: created,
+    updatedAt: isoVal(r.updated_at, created),
+  };
+}
+
+function followUpToSheetRecord(
+  f: Partial<FollowUpRow> & { id?: number },
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (f.id !== undefined) out.id = f.id;
+  if (f.leadId !== undefined) out.lead_id = f.leadId;
+  if (f.clientId !== undefined) out.client_id = f.clientId ?? "";
+  if (f.assigneeId !== undefined) out.assignee_id = f.assigneeId ?? "";
+  if (f.kind !== undefined) out.kind = f.kind;
+  if (f.title !== undefined) out.title = f.title;
+  if (f.scheduledAt !== undefined) out.scheduled_at = f.scheduledAt;
+  if (f.remindBeforeMins !== undefined) {
+    out.remind_before_mins = String(f.remindBeforeMins);
+  }
+  if (f.status !== undefined) out.status = f.status;
+  if (f.snoozedUntil !== undefined) out.snoozed_until = f.snoozedUntil ?? "";
+  if (f.snoozeCount !== undefined) out.snooze_count = String(f.snoozeCount);
+  if (f.stageAtCreation !== undefined) out.stage_at_creation = f.stageAtCreation;
+  if (f.note !== undefined) out.note = f.note;
+  if (f.outcome !== undefined) out.outcome = f.outcome;
+  if (f.completedAt !== undefined) out.completed_at = f.completedAt ?? "";
+  if (f.createdById !== undefined) out.created_by_id = f.createdById ?? "";
+  if (f.createdAt !== undefined) out.created_at = f.createdAt;
+  if (f.updatedAt !== undefined) out.updated_at = f.updatedAt;
+  return out;
+}
+
+export async function listFollowUps(): Promise<FollowUpRow[]> {
+  if (!sheetsConfigured()) return [];
+  const rows = await getRows("FollowUps");
+  return rows
+    .map((r, i) => rowToFollowUp(r, i))
+    .sort((a, b) =>
+      (a.snoozedUntil || a.scheduledAt).localeCompare(
+        b.snoozedUntil || b.scheduledAt,
+      ),
+    );
+}
+
+export async function findFollowUpById(
+  id: number,
+): Promise<FollowUpRow | null> {
+  const rows = await listFollowUps();
+  return rows.find((f) => f.id === id) ?? null;
+}
+
+export async function recomputeLeadNextFollowup(
+  leadId: number,
+): Promise<string> {
+  if (!sheetsConfigured() || !leadId) return "";
+  const [followUpRows, taskRows] = await Promise.all([
+    getRows("FollowUps"),
+    getRows("Tasks"),
+  ]);
+
+  const candidates: Array<{ ms: number; iso: string }> = [];
+  for (const r of followUpRows) {
+    if (numVal(r.lead_id, 0) !== leadId) continue;
+    const status = (r.status || "Scheduled").trim();
+    if (!["Scheduled", "Snoozed", "Missed"].includes(status)) continue;
+    const rawIso =
+      status === "Snoozed" && r.snoozed_until ? r.snoozed_until : r.scheduled_at;
+    if (!rawIso) continue;
+    const ms = Date.parse(rawIso);
+    if (Number.isFinite(ms)) {
+      candidates.push({ ms, iso: new Date(ms).toISOString() });
+    }
+  }
+
+  for (const t of taskRows) {
+    if (t.related_type !== "lead" || numVal(t.related_id, 0) !== leadId) continue;
+    const status = (t.status || "").trim();
+    if (!["Pending", "In progress"].includes(status)) continue;
+    const rawIso = (t.due_date || "").trim();
+    if (!rawIso) continue;
+    const ms = Date.parse(rawIso);
+    if (Number.isFinite(ms)) {
+      candidates.push({ ms, iso: new Date(ms).toISOString() });
+    }
+  }
+
+  candidates.sort((a, b) => a.ms - b.ms);
+  const earliest = candidates[0]?.iso ?? "";
+  await updateRowById("Leads", String(leadId), { next_followup_at: earliest });
+  return earliest;
+}
+
+export async function createFollowUp(
+  input: Omit<FollowUpRow, "id" | "createdAt" | "updatedAt"> & {
+    createdAt?: string;
+    updatedAt?: string;
+  },
+): Promise<FollowUpRow> {
+  const record = await withSheetLock("tab:FollowUps", async () => {
+    const rows = await getRows("FollowUps");
+    const id = nextNumericId(rows);
+    const now = new Date().toISOString();
+    const created: FollowUpRow = {
+      ...input,
+      id,
+      createdAt: input.createdAt ?? now,
+      updatedAt: input.updatedAt ?? now,
+    };
+    await appendRow("FollowUps", followUpToSheetRecord(created));
+    return created;
+  });
+  await recomputeLeadNextFollowup(record.leadId);
+  return record;
+}
+
+export async function updateFollowUp(
+  id: number,
+  patch: Partial<FollowUpRow>,
+): Promise<FollowUpRow | null> {
+  const updated = await withSheetLock("tab:FollowUps", async () => {
+    const saved = await updateRowById(
+      "FollowUps",
+      String(id),
+      followUpToSheetRecord({
+        ...patch,
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      }),
+    );
+    return saved ? rowToFollowUp(saved) : null;
+  });
+  if (updated) {
+    await recomputeLeadNextFollowup(updated.leadId);
+  }
+  return updated;
+}
+
+export async function deleteFollowUpsByLeadId(leadId: number): Promise<number> {
+  return withSheetLock("tab:FollowUps", async () => {
+    return deleteRowsWhere(
+      "FollowUps",
+      (r) => numVal(r.lead_id, 0) === leadId,
+    );
+  });
+}
+
+export async function syncOpenFollowUpsAssignee(
+  leadId: number,
+  assigneeId: number | null,
+): Promise<number> {
+  return withSheetLock("tab:FollowUps", async () => {
+    const rows = await getRows("FollowUps");
+    const now = new Date().toISOString();
+    const updates = new Map<string, Record<string, unknown>>();
+    for (const r of rows) {
+      if (numVal(r.lead_id, 0) !== leadId) continue;
+      const status = (r.status || "Scheduled").trim();
+      if (status !== "Scheduled" && status !== "Snoozed") continue;
+      if (r.id) {
+        updates.set(String(r.id), {
+          assignee_id: assigneeId ?? "",
+          updated_at: now,
+        });
+      }
+    }
+    if (updates.size === 0) return 0;
+    return updateRowsByIds("FollowUps", updates);
+  });
+}
+
+// ============================================================================
+// Units CRUD & Atomic Lock-Versioned State Machine
+// ============================================================================
+
+export class UnitStoreError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status = 400) {
+    super(message);
+    this.name = "UnitStoreError";
+    this.status = status;
+  }
+}
+
+export class UnitConflictError extends UnitStoreError {
+  constructor(message: string) {
+    super(message, 409);
+    this.name = "UnitConflictError";
+  }
+}
+
+export type SaveUnitInput = {
+  id?: number;
+  propertyId?: number;
+  developerId?: number | null;
+  agreementId?: number | null;
+  unitNo?: string;
+  tower?: string;
+  floor?: string;
+  config?: string;
+  carpetSqft?: number;
+  superBuiltupArea?: number;
+  facing?: string;
+  basePrice?: number;
+  floorRise?: number;
+  plcAmount?: number;
+  otherCharges?: number;
+  listPrice?: number;
+  projectName?: string;
+  reraNumber?: string;
+  notes?: string;
+  expectedLockVersion?: number;
+};
+
+function unitDuplicateKey(
+  propertyId: number,
+  tower: string,
+  unitNo: string,
+): string {
+  return `${propertyId}::${tower.trim().toLowerCase()}::${unitNo.trim().toLowerCase()}`;
+}
+
+export async function listUnits(): Promise<UnitView[]> {
+  if (!sheetsConfigured()) return [];
+  const rows = await getRows("Units");
+  return rows.map((r, i) => rowToUnit(r, i)).sort((a, b) => a.id - b.id);
+}
+
+export async function findUnitById(id: number): Promise<UnitView | null> {
+  const rows = await listUnits();
+  return rows.find((u) => u.id === id) ?? null;
+}
+
+export async function saveUnit(input: SaveUnitInput): Promise<UnitView> {
+  return withSheetLock("tab:Units", async () => {
+    const rows = await getRows("Units");
+    const now = new Date().toISOString();
+
+    if (input.id !== undefined && input.id !== null && input.id > 0) {
+      const cur = rows.find((r) => numVal(r.id, 0) === input.id);
+      if (!cur) throw new UnitStoreError("Unit not found.", 404);
+
+      const curVer = Math.max(1, numVal(cur.lock_version, 1));
+      if (
+        input.expectedLockVersion !== undefined &&
+        input.expectedLockVersion !== null &&
+        curVer !== input.expectedLockVersion
+      ) {
+        throw new UnitConflictError(
+          `Unit was modified by another request (expected version ${input.expectedLockVersion}, found ${curVer}).`,
+        );
+      }
+
+      const nextPropertyId = input.propertyId ?? numVal(cur.property_id, 0);
+      const nextTower = input.tower !== undefined ? input.tower : (cur.tower || "");
+      const nextUnitNo =
+        input.unitNo !== undefined ? input.unitNo.trim() : (cur.unit_no || "").trim();
+      if (!nextUnitNo) throw new UnitStoreError("Enter a unit number.", 400);
+
+      const targetKey = unitDuplicateKey(nextPropertyId, nextTower, nextUnitNo);
+      if (
+        rows.some(
+          (r) =>
+            numVal(r.id, 0) !== input.id &&
+            unitDuplicateKey(
+              numVal(r.property_id, 0),
+              r.tower || "",
+              r.unit_no || "",
+            ) === targetKey,
+        )
+      ) {
+        throw new UnitConflictError(
+          `Unit ${nextUnitNo}${nextTower ? ` (${nextTower})` : ""} already exists for this project.`,
+        );
+      }
+
+      const upd: Record<string, unknown> = {
+        lock_version: curVer + 1,
+        updated_at: now,
+      };
+      if (input.propertyId !== undefined) upd.property_id = input.propertyId;
+      if (input.developerId !== undefined) upd.developer_id = input.developerId ?? "";
+      if (input.agreementId !== undefined) upd.agreement_id = input.agreementId ?? "";
+      if (input.unitNo !== undefined) upd.unit_no = nextUnitNo;
+      if (input.tower !== undefined) upd.tower = input.tower;
+      if (input.floor !== undefined) upd.floor = input.floor;
+      if (input.config !== undefined) upd.config = input.config;
+      if (input.carpetSqft !== undefined) upd.carpet_sqft = input.carpetSqft;
+      if (input.superBuiltupArea !== undefined) upd.super_builtup_area = input.superBuiltupArea;
+      if (input.facing !== undefined) upd.facing = input.facing;
+      if (input.basePrice !== undefined) upd.base_price = input.basePrice;
+      if (input.floorRise !== undefined) upd.floor_rise = input.floorRise;
+      if (input.plcAmount !== undefined) upd.plc_amount = input.plcAmount;
+      if (input.otherCharges !== undefined) upd.other_charges = input.otherCharges;
+      if (input.listPrice !== undefined) upd.list_price = input.listPrice;
+      if (input.projectName !== undefined) upd.project_name = input.projectName;
+      if (input.reraNumber !== undefined) upd.rera_number = input.reraNumber;
+      if (input.notes !== undefined) upd.notes = input.notes;
+
+      const saved = await updateRowById("Units", String(input.id), upd);
+      return rowToUnit(saved ?? cur);
+    }
+
+    const propertyId = Number(input.propertyId ?? 0);
+    if (!Number.isInteger(propertyId) || propertyId <= 0) {
+      throw new UnitStoreError("Select a property project.", 400);
+    }
+    const unitNo = String(input.unitNo ?? "").trim();
+    if (!unitNo) throw new UnitStoreError("Enter a unit number.", 400);
+
+    const prop = (await getRows("Properties")).find(
+      (r) => numVal(r.id, 0) === propertyId,
+    );
+    if (!prop) throw new UnitStoreError("Property not found.", 404);
+
+    const tower = input.tower || "";
+    const targetKey = unitDuplicateKey(propertyId, tower, unitNo);
+    if (
+      rows.some(
+        (r) =>
+          unitDuplicateKey(
+            numVal(r.property_id, 0),
+            r.tower || "",
+            r.unit_no || "",
+          ) === targetKey,
+      )
+    ) {
+      throw new UnitConflictError(
+        `Unit ${unitNo}${tower ? ` (${tower})` : ""} already exists for this project.`,
+      );
+    }
+
+    const basePrice = Number(input.basePrice ?? 0) || 0;
+    const floorRise = Number(input.floorRise ?? 0) || 0;
+    const plcAmount = Number(input.plcAmount ?? 0) || 0;
+    const otherCharges = Number(input.otherCharges ?? 0) || 0;
+    const componentSum = basePrice + floorRise + plcAmount + otherCharges;
+    const listPrice =
+      input.listPrice !== undefined && input.listPrice > 0
+        ? input.listPrice
+        : componentSum > 0
+          ? componentSum
+          : 0;
+
+    const id = nextNumericId(rows);
+    const rec: Record<string, unknown> = {
+      id,
+      property_id: propertyId,
+      developer_id: input.developerId ?? intOrNull(prop.developer_id) ?? "",
+      agreement_id: input.agreementId ?? "",
+      unit_no: unitNo,
+      tower,
+      floor: input.floor || "",
+      config: input.config || "",
+      carpet_sqft: input.carpetSqft || "",
+      list_price: listPrice || "",
+      status: "Available",
+      buyer_lead_id: "",
+      booked_at: "",
+      sold_at: "",
+      agreement_value: "",
+      commission_status: "",
+      commission_amount: "",
+      notes: input.notes || "",
+      created_at: now,
+      updated_at: now,
+      project_name: input.projectName || prop.project_name || prop.title || "",
+      rera_number: input.reraNumber || prop.rera_number || "",
+      super_builtup_area: input.superBuiltupArea || "",
+      facing: input.facing || "",
+      base_price: basePrice || "",
+      floor_rise: floorRise || "",
+      plc_amount: plcAmount || "",
+      other_charges: otherCharges || "",
+      client_id: "",
+      quotation_id: "",
+      hold_expires_at: "",
+      collection_milestone: "None",
+      collection_verified_at: "",
+      collection_verified_by: "",
+      lock_version: 1,
+    };
+
+    await appendRow("Units", rec);
+    return rowToUnit(
+      Object.fromEntries(
+        Object.entries(rec).map(([k, v]) => [k, v === undefined || v === null ? "" : String(v)]),
+      ),
+    );
+  });
+}
+
+export async function bulkCreateUnitsSheet(
+  propertyId: number,
+  items: Array<Partial<SaveUnitInput> & { unitNo?: string }>,
+): Promise<{
+  created: number;
+  failed: number;
+  errors: Array<{ row: number; reason: string }>;
+  units: UnitView[];
+}> {
+  return withSheetLock("tab:Units", async () => {
+    const prop = (await getRows("Properties")).find(
+      (r) => numVal(r.id, 0) === propertyId,
+    );
+    if (!prop) throw new UnitStoreError("Property not found.", 404);
+
+    const rows = await getRows("Units");
+    let nextId = nextNumericId(rows);
+    const seenKeys = new Set(
+      rows.map((r) =>
+        unitDuplicateKey(
+          numVal(r.property_id, 0),
+          r.tower || "",
+          r.unit_no || "",
+        ),
+      ),
+    );
+    const inserts: Record<string, unknown>[] = [];
+    const createdUnits: UnitView[] = [];
+    const errors: Array<{ row: number; reason: string }> = [];
+    const now = new Date().toISOString();
+
+    items.slice(0, 500).forEach((it, idx) => {
+      const unitNo = String(it.unitNo ?? "").trim();
+      if (!unitNo) {
+        errors.push({ row: idx + 1, reason: "Missing unit number" });
+        return;
+      }
+      const tower = String(it.tower ?? "").trim();
+      const basePrice = Number(it.basePrice ?? 0) || 0;
+      const floorRise = Number(it.floorRise ?? 0) || 0;
+      const plcAmount = Number(it.plcAmount ?? 0) || 0;
+      const otherCharges = Number(it.otherCharges ?? 0) || 0;
+      const componentSum = basePrice + floorRise + plcAmount + otherCharges;
+      const rawPrice =
+        it.listPrice !== undefined && it.listPrice !== null
+          ? Number(it.listPrice)
+          : componentSum;
+      if (!Number.isFinite(rawPrice) || rawPrice < 0) {
+        errors.push({ row: idx + 1, reason: "Invalid price" });
+        return;
+      }
+      const key = unitDuplicateKey(propertyId, tower, unitNo);
+      if (seenKeys.has(key)) {
+        errors.push({ row: idx + 1, reason: `Duplicate unit ${unitNo}` });
+        return;
+      }
+      seenKeys.add(key);
+
+      const id = nextId++;
+      const rec: Record<string, unknown> = {
+        id,
+        property_id: propertyId,
+        developer_id: it.developerId ?? intOrNull(prop.developer_id) ?? "",
+        agreement_id: it.agreementId ?? "",
+        unit_no: unitNo,
+        tower,
+        floor: it.floor || "",
+        config: it.config || "",
+        carpet_sqft: it.carpetSqft || "",
+        list_price: rawPrice || "",
+        status: "Available",
+        buyer_lead_id: "",
+        booked_at: "",
+        sold_at: "",
+        agreement_value: "",
+        commission_status: "",
+        commission_amount: "",
+        notes: it.notes || "",
+        created_at: now,
+        updated_at: now,
+        project_name: it.projectName || prop.project_name || prop.title || "",
+        rera_number: it.reraNumber || prop.rera_number || "",
+        super_builtup_area: it.superBuiltupArea || "",
+        facing: it.facing || "",
+        base_price: basePrice || "",
+        floor_rise: floorRise || "",
+        plc_amount: plcAmount || "",
+        other_charges: otherCharges || "",
+        client_id: "",
+        quotation_id: "",
+        hold_expires_at: "",
+        collection_milestone: "None",
+        collection_verified_at: "",
+        collection_verified_by: "",
+        lock_version: 1,
+      };
+      inserts.push(rec);
+      createdUnits.push(
+        rowToUnit(
+          Object.fromEntries(
+            Object.entries(rec).map(([k, v]) => [
+              k,
+              v === undefined || v === null ? "" : String(v),
+            ]),
+          ),
+        ),
+      );
+    });
+
+    if (inserts.length > 0) {
+      await appendRows("Units", inserts);
+    }
+    return {
+      created: inserts.length,
+      failed: errors.length,
+      errors,
+      units: createdUnits,
+    };
+  });
+}
+
+export async function bookUnitAtomic(input: {
+  unitId: number;
+  leadId: number;
+  clientId?: number | null;
+  quotationId?: number | null;
+  agreementValue?: number;
+  expectedLockVersion?: number;
+  actorId?: number | null;
+}): Promise<UnitView> {
+  return withSheetLock("tab:Units", async () => {
+    const unitRows = await getRows("Units");
+    const cur = unitRows.find((r) => numVal(r.id, 0) === input.unitId);
+    if (!cur) throw new UnitStoreError("Unit not found.", 404);
+
+    const status = (cur.status || "Available").trim();
+    if (status !== "Available" && status !== "On hold") {
+      throw new UnitConflictError(
+        `Unit ${cur.unit_no || input.unitId} is already ${status}.`,
+      );
+    }
+
+    const curVer = Math.max(1, numVal(cur.lock_version, 1));
+    if (
+      input.expectedLockVersion !== undefined &&
+      input.expectedLockVersion !== null &&
+      curVer !== input.expectedLockVersion
+    ) {
+      throw new UnitConflictError(
+        `Unit lock version mismatch (expected ${input.expectedLockVersion}, found ${curVer}).`,
+      );
+    }
+
+    const leadRows = await getRows("Leads");
+    const leadRow = leadRows.find((l) => numVal(l.id, 0) === input.leadId);
+    if (!leadRow) throw new UnitStoreError("Buyer lead not found.", 404);
+
+    const propertyId = numVal(cur.property_id, 0);
+    const propRow = (await getRows("Properties")).find(
+      (p) => numVal(p.id, 0) === propertyId,
+    );
+
+    const resolvedClientId =
+      input.clientId !== undefined && input.clientId !== null
+        ? input.clientId
+        : intOrNull(leadRow.client_id);
+
+    const listPrice = numVal(cur.list_price, 0);
+    const curAgVal = numVal(cur.agreement_value, 0);
+    const propPrice = numVal(propRow?.price, 0);
+    const agreementValue =
+      input.agreementValue && input.agreementValue > 0
+        ? input.agreementValue
+        : curAgVal || listPrice || propPrice;
+    const basePrice = numVal(cur.base_price, 0) || listPrice || agreementValue;
+
+    let quotationId = input.quotationId ?? null;
+    if (!quotationId) {
+      const ref = `EST-Q-U${input.unitId}-${Date.now().toString(36).toUpperCase().slice(-5)}`;
+      const { quotation } = await createQuotation(
+        {
+          reference: ref,
+          clientId: resolvedClientId ?? 0,
+          propertyId: propertyId > 0 ? propertyId : null,
+          lenderId: null,
+          vertical: "Real estate",
+          status: "Accepted",
+          propertyValue: agreementValue,
+          loanAmount: 0,
+          subtotal: agreementValue,
+          taxTotal: 0,
+          grandTotal: agreementValue,
+          cashRequirement: agreementValue,
+          invoiceNumber: "",
+          invoiceId: null,
+          commissionInvoiceId: null,
+          validUntil: null,
+          note: `Unit ${cur.unit_no || input.unitId} booking quotation`,
+          createdById: input.actorId ?? null,
+          unitId: input.unitId,
+          basePrice,
+        },
+        [
+          {
+            category: "Property",
+            label: "Agreement value",
+            detail: `Unit ${cur.unit_no || input.unitId}`,
+            amount: agreementValue,
+            gstBps: 0,
+            sortOrder: 0,
+          },
+        ],
+      );
+      quotationId = quotation.id;
+    }
+
+    const now = new Date().toISOString();
+    const nextVer = curVer + 1;
+    const savedUnit = await updateRowById("Units", String(input.unitId), {
+      status: "Booked",
+      buyer_lead_id: input.leadId,
+      client_id: resolvedClientId ?? "",
+      quotation_id: quotationId ?? "",
+      booked_at: now,
+      agreement_value: agreementValue,
+      hold_expires_at: "",
+      lock_version: nextVer,
+      updated_at: now,
+    });
+
+    await updateRowById("Leads", String(input.leadId), {
+      active_unit_id: input.unitId,
+      unit_id: input.unitId,
+      booking_date: now,
+    });
+
+    return rowToUnit(savedUnit ?? cur);
+  });
+}
+
+export async function sellUnitAtomic(input: {
+  unitId: number;
+  agreementValue?: number;
+  expectedLockVersion?: number;
+  actorId?: number | null;
+}): Promise<UnitView> {
+  return withSheetLock("tab:Units", async () => {
+    const unitRows = await getRows("Units");
+    const cur = unitRows.find((r) => numVal(r.id, 0) === input.unitId);
+    if (!cur) throw new UnitStoreError("Unit not found.", 404);
+
+    if ((cur.status || "").trim() !== "Booked") {
+      throw new UnitConflictError(
+        `Only a Booked unit can be marked Sold (current status: ${cur.status || "Available"}).`,
+      );
+    }
+
+    const curVer = Math.max(1, numVal(cur.lock_version, 1));
+    if (
+      input.expectedLockVersion !== undefined &&
+      input.expectedLockVersion !== null &&
+      curVer !== input.expectedLockVersion
+    ) {
+      throw new UnitConflictError(
+        `Unit lock version mismatch (expected ${input.expectedLockVersion}, found ${curVer}).`,
+      );
+    }
+
+    const now = new Date().toISOString();
+    const nextVer = curVer + 1;
+    const upd: Record<string, unknown> = {
+      status: "Sold",
+      sold_at: now,
+      lock_version: nextVer,
+      updated_at: now,
+    };
+    if (input.agreementValue && input.agreementValue > 0) {
+      upd.agreement_value = input.agreementValue;
+    }
+
+    const saved = await updateRowById("Units", String(input.unitId), upd);
+    const buyerLeadId = intOrNull(cur.buyer_lead_id);
+    if (buyerLeadId) {
+      await updateRowById("Leads", String(buyerLeadId), {
+        closed_at: now,
+      });
+    }
+
+    return rowToUnit(saved ?? cur);
+  });
+}
+
+export async function releaseUnitAtomic(input: {
+  unitId: number;
+  reason: string;
+  expectedLockVersion?: number;
+  actorId?: number | null;
+}): Promise<UnitView> {
+  const reason = String(input.reason ?? "").trim();
+  if (reason.length < 5) {
+    throw new UnitStoreError(
+      "Release reason must be at least 5 characters.",
+      400,
+    );
+  }
+
+  return withSheetLock("tab:Units", async () => {
+    const unitRows = await getRows("Units");
+    const cur = unitRows.find((r) => numVal(r.id, 0) === input.unitId);
+    if (!cur) throw new UnitStoreError("Unit not found.", 404);
+
+    if ((cur.status || "").trim() !== "Booked") {
+      throw new UnitConflictError(
+        `Only a Booked unit can be released (current status: ${cur.status || "Available"}).`,
+      );
+    }
+
+    const curVer = Math.max(1, numVal(cur.lock_version, 1));
+    if (
+      input.expectedLockVersion !== undefined &&
+      input.expectedLockVersion !== null &&
+      curVer !== input.expectedLockVersion
+    ) {
+      throw new UnitConflictError(
+        `Unit lock version mismatch (expected ${input.expectedLockVersion}, found ${curVer}).`,
+      );
+    }
+
+    const quotationId = intOrNull(cur.quotation_id);
+    const now = new Date().toISOString();
+
+    if (quotationId) {
+      const foundQuote = await findQuotationById(quotationId);
+      if (foundQuote) {
+        const { invoices } = await listInvoices();
+        const linkedIds = [
+          foundQuote.quotation.invoiceId,
+          foundQuote.quotation.commissionInvoiceId,
+        ].filter((x): x is number => typeof x === "number" && x > 0);
+
+        const activeInvoice = invoices.find(
+          (inv) => linkedIds.includes(inv.id) && inv.status !== "Cancelled",
+        );
+        if (activeInvoice) {
+          throw new UnitConflictError(
+            `Cannot release unit: linked quotation ${foundQuote.quotation.reference} has active invoice ${activeInvoice.number}. Cancel the invoice first.`,
+          );
+        }
+
+        await updateQuotation(quotationId, {
+          status: "Cancelled",
+          updatedAt: now,
+        });
+      }
+    }
+
+    const nextVer = curVer + 1;
+    const buyerLeadId = intOrNull(cur.buyer_lead_id);
+    const clientId = intOrNull(cur.client_id);
+
+    const saved = await updateRowById("Units", String(input.unitId), {
+      status: "Available",
+      buyer_lead_id: "",
+      client_id: "",
+      quotation_id: "",
+      booked_at: "",
+      sold_at: "",
+      agreement_value: "",
+      agreement_id: "",
+      commission_status: "",
+      commission_amount: "",
+      hold_expires_at: "",
+      collection_milestone: "None",
+      collection_verified_at: "",
+      collection_verified_by: "",
+      lock_version: nextVer,
+      updated_at: now,
+    });
+
+    if (buyerLeadId) {
+      await updateRowById("Leads", String(buyerLeadId), {
+        active_unit_id: "",
+        unit_id: "",
+        booking_date: "",
+      });
+    }
+
+    const actor = input.actorId ? await findMemberById(input.actorId) : null;
+    await addAudit(
+      input.actorId ?? null,
+      actor?.name || "System",
+      "Unit released",
+      `Unit ${cur.unit_no || input.unitId} released back to Available. Reason: ${reason}`,
+    );
+
+    if (buyerLeadId) {
+      await createActivity({
+        leadId: buyerLeadId,
+        clientId,
+        memberId: input.actorId ?? null,
+        kind: "event",
+        body: `Unit ${cur.unit_no || input.unitId} booking released. Reason: ${reason}`,
+        status: "Recorded",
+        externalId: null,
+      });
+    }
+
+    return rowToUnit(saved ?? cur);
+  });
+}
+
+export async function holdUnitAtomic(input: {
+  unitId: number;
+  holdExpiresAt?: string;
+  expectedLockVersion?: number;
+}): Promise<UnitView> {
+  return withSheetLock("tab:Units", async () => {
+    const unitRows = await getRows("Units");
+    const cur = unitRows.find((r) => numVal(r.id, 0) === input.unitId);
+    if (!cur) throw new UnitStoreError("Unit not found.", 404);
+
+    const status = (cur.status || "Available").trim();
+    if (status !== "Available" && status !== "On hold") {
+      throw new UnitConflictError(
+        `Cannot hold or unhold a unit with status ${status}.`,
+      );
+    }
+
+    const curVer = Math.max(1, numVal(cur.lock_version, 1));
+    if (
+      input.expectedLockVersion !== undefined &&
+      input.expectedLockVersion !== null &&
+      curVer !== input.expectedLockVersion
+    ) {
+      throw new UnitConflictError(
+        `Unit lock version mismatch (expected ${input.expectedLockVersion}, found ${curVer}).`,
+      );
+    }
+
+    const nextStatus = status === "Available" ? "On hold" : "Available";
+    const now = new Date().toISOString();
+    const saved = await updateRowById("Units", String(input.unitId), {
+      status: nextStatus,
+      hold_expires_at:
+        nextStatus === "On hold" ? (input.holdExpiresAt || "") : "",
+      lock_version: curVer + 1,
+      updated_at: now,
+    });
+
+    return rowToUnit(saved ?? cur);
+  });
+}
+
+export async function verifyUnitMilestoneAtomic(input: {
+  unitId: number;
+  milestone: string;
+  expectedLockVersion?: number;
+  actorId?: number | null;
+}): Promise<UnitView> {
+  if (
+    !(UNIT_COLLECTION_MILESTONES as readonly string[]).includes(input.milestone)
+  ) {
+    throw new UnitStoreError("Choose a valid collection milestone.", 400);
+  }
+
+  return withSheetLock("tab:Units", async () => {
+    const unitRows = await getRows("Units");
+    const cur = unitRows.find((r) => numVal(r.id, 0) === input.unitId);
+    if (!cur) throw new UnitStoreError("Unit not found.", 404);
+
+    const curVer = Math.max(1, numVal(cur.lock_version, 1));
+    if (
+      input.expectedLockVersion !== undefined &&
+      input.expectedLockVersion !== null &&
+      curVer !== input.expectedLockVersion
+    ) {
+      throw new UnitConflictError(
+        `Unit lock version mismatch (expected ${input.expectedLockVersion}, found ${curVer}).`,
+      );
+    }
+
+    const now = new Date().toISOString();
+    const saved = await updateRowById("Units", String(input.unitId), {
+      collection_milestone: input.milestone,
+      collection_verified_at: input.milestone === "None" ? "" : now,
+      collection_verified_by:
+        input.milestone === "None" ? "" : (input.actorId ?? ""),
+      lock_version: curVer + 1,
+      updated_at: now,
+    });
+
+    const actor = input.actorId ? await findMemberById(input.actorId) : null;
+    await addAudit(
+      input.actorId ?? null,
+      actor?.name || "System",
+      "Unit collection milestone verified",
+      `Unit ${cur.unit_no || input.unitId} milestone set to ${input.milestone}.`,
+    );
+
+    return rowToUnit(saved ?? cur);
   });
 }

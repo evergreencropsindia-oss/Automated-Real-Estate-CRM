@@ -1,4 +1,4 @@
-import type { Workspace } from "./model";
+import { normalizeStage, type Workspace } from "./model";
 import {
   ensureSheetTabs,
   getSheetMetadataGeneration,
@@ -47,8 +47,11 @@ export async function ensureWorkspace(): Promise<void> {
   return workspaceEnsureInFlight;
 }
 
-export async function loadWorkspace(memberId?: number): Promise<Workspace> {
-  return loadWorkspaceFromSheets(memberId);
+export async function loadWorkspace(
+  memberId?: number,
+  options?: { includeAllRera?: boolean },
+): Promise<Workspace> {
+  return loadWorkspaceFromSheets(memberId, options);
 }
 
 export async function getMember(memberId?: number): Promise<MemberRow> {
@@ -69,6 +72,8 @@ export async function getMember(memberId?: number): Promise<MemberRow> {
 export async function eligibleLeads(): Promise<LeadRow[]> {
   const leads = await listLeads();
   return leads.filter(
-    (l) => l.consent && !["Deal closed", "Cancelled"].includes(l.stage),
+    (l) =>
+      l.consent &&
+      !["Deal closed", "Cancelled", "On hold"].includes(normalizeStage(l.stage)),
   );
 }

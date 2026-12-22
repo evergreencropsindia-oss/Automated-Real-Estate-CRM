@@ -31,6 +31,7 @@ import {
   rowToCommissionAgreement,
   rowToDealTask,
   rowToDeveloper,
+  rowToFollowUp,
   rowToInvoice,
   rowToLead,
   rowToLender,
@@ -62,6 +63,7 @@ const WORKSPACE_TABS = ALL_SHEET_TABS.filter((tab) => tab !== "BlobChunks");
 
 export async function loadWorkspaceFromSheets(
   viewerId?: number | null,
+  options?: { includeAllRera?: boolean },
 ): Promise<Workspace> {
   const configured = sheetsConfigured();
 
@@ -222,6 +224,17 @@ export async function loadWorkspaceFromSheets(
       : allStageChanges
   ).slice(0, 400);
 
+  const allFollowUps = (raw.FollowUps ?? [])
+    .map((r, i) => rowToFollowUp(r, i))
+    .sort((a, b) =>
+      (a.snoozedUntil || a.scheduledAt).localeCompare(
+        b.snoozedUntil || b.scheduledAt,
+      ),
+    );
+  const followUps = scoped
+    ? allFollowUps.filter((f) => leadIds.has(f.leadId))
+    : allFollowUps;
+
   const auditLog = perms.manageAccess
     ? (raw.Audit ?? [])
         .map((r, i) => rowToAudit(r, i))
@@ -317,24 +330,33 @@ export async function loadWorkspaceFromSheets(
           .slice(0, 120)
       : [];
 
-  const reraProjects = perms.manageRera
+  const allReraProjects = perms.manageRera
     ? (raw.ReraProjects ?? [])
         .map((r, i) => rowToReraProject(r, i))
         .sort((a, b) =>
           (b.registrationDate || "").localeCompare(a.registrationDate || ""),
         )
-        .slice(0, 200)
     : [];
+  const reraProjects = options?.includeAllRera
+    ? allReraProjects
+    : allReraProjects.slice(0, 200);
 
-  const units = perms.manageInventory || perms.manageCommission || perms.viewAllClients
-    ? (raw.Units ?? []).map((r, i) => rowToUnit(r, i)).map((u) => (perms.manageCommission || perms.viewFinancials ? u : { ...u, commissionAmount: 0, commissionStatus: "" }))
-    : [];
+  const units =
+    perms.manageInventory ||
+    perms.manageCommission ||
+    perms.viewAllClients ||
+    perms.bookVisits ||
+    perms.closeDeals
+      ? (raw.Units ?? []).map((r, i) => rowToUnit(r, i)).map((u) => (perms.manageCommission || perms.viewFinancials ? u : { ...u, commissionAmount: 0, commissionStatus: "" }))
+      : [];
   const reraImports = perms.manageRera
     ? (raw.ReraImports ?? [])
         .map((r) => ({
           id: Number(r.id), batchId: r.batch_id || "", fileName: r.file_name || "", startedAt: r.started_at || "",
           total: Number(r.rows_total || 0), inserted: Number(r.inserted || 0), merged: Number(r.merged || 0),
           skipped: Number(r.skipped || 0), failed: Number(r.failed || 0), status: r.status || "",
+          fileType: r.file_type || "",
+          actorName: r.actor_name || "",
           errors: (() => { try { return JSON.parse(r.error_log_json || "[]"); } catch { return []; } })(),
         }))
         .sort((a, b) => b.id - a.id)
@@ -478,6 +500,7 @@ export async function loadWorkspaceFromSheets(
     visits,
     activities,
     stageChanges,
+    followUps,
     members: team,
     currentMember,
     settings: workspaceSettings,

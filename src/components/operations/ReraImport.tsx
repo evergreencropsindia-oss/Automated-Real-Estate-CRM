@@ -1,160 +1,639 @@
 "use client";
+
 import { useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Upload } from "lucide-react";
-import { IMPORT_FIELDS, parseCsv, suggestMapping, type ImportRow } from "@/lib/rera-import";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Eye,
+  FileSpreadsheet,
+  Upload,
+  X,
+} from "lucide-react";
+import type { Workspace } from "@/lib/model";
+import {
+  buildImportErrorsCsv,
+  IMPORT_FIELDS,
+  type ImportMode,
+  type ImportRow,
+  type ImportSummary,
+  type RowIssue,
+} from "@/lib/rera-import";
 import { MAHARASHTRA_LOCATIONS } from "@/lib/operations-model";
 import { useCRM } from "../context";
 
-type Parsed = { fileName: string; headers: string[]; rows: string[][] };
-type Totals = { total: number; inserted: number; merged: number; unchanged: number; failed: number; filteredOut: number; warnings: number };
-type Issue = { row: number; reason: string; values: string };
-const CHUNK = 150;
-const blank: Totals = { total: 0, inserted: 0, merged: 0, unchanged: 0, failed: 0, filteredOut: 0, warnings: 0 };
+type ImportLogItem = Workspace["operations"]["reraImports"][number];
 
-async function readSheetFile(file: File): Promise<string[][]> {
-  if (/\.csv$|\.txt$/i.test(file.name)) return parseCsv(await file.text());
-  if (/\.xlsx$/i.test(file.name)) {
-    const ExcelJS = (await import("exceljs")).default;
-    const wb = new ExcelJS.Workbook();
-    await wb.xlsx.load(await file.arrayBuffer());
-    const ws = wb.worksheets[0];
-    const out: string[][] = [];
-    ws?.eachRow({ includeEmpty: false }, (row) => {
-      const cells: string[] = [];
-      for (let c = 1; c <= row.cellCount; c++) {
-        const v = row.getCell(c).value as unknown;
-        cells.push(v instanceof Date ? v.toISOString().slice(0, 10) : v && typeof v === "object" ? String((v as { text?: string; result?: unknown }).text ?? (v as { result?: unknown }).result ?? "") : String(v ?? ""));
-      }
-      if (cells.some((x) => x.trim())) out.push(cells);
-    });
-    return out;
-  }
-  throw new Error("Upload a .csv or .xlsx file. Older .xls files: open in Excel and save as .xlsx or .csv.");
+type DryRunResponse = {
+  ok: true;
+  dryRun: true;
+  previewHeaders: string[];
+  mapping: Record<keyof ImportRow, number>;
+  totalRows: number;
+  sampleRows: string[][];
+  validationPreview: {
+    validCount: number;
+    invalidCount: number;
+    filteredOutCount: number;
+    warningCount: number;
+    sampleIssues: RowIssue[];
+  };
+};
+
+type CommitResponse = {
+  ok: true;
+  batchId: string;
+  summary: ImportSummary;
+  errorCsv: string;
+};
+
+const MAX_UPLOAD_BYTES = Math.floor(3.5 * 1024 * 1024);
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export default function ReraImport() {
+export default function ReraImport({
+  importLogs,
+  onImported,
+}: {
+  importLogs?: ImportLogItem[];
+  onImported?: () => void;
+}) {
   const { data, refresh, notify } = useCRM();
-  const input = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<Parsed | null>(null);
-  const [map, setMap] = useState<Record<string, number>>({});
-  const [area, setArea] = useState("All Maharashtra");
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [defaultDistrict, setDefaultDistrict] = useState("All Maharashtra");
+  const [area, setArea] = useState("");
   const [pincode, setPincode] = useState("");
-  const [running, setRunning] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [totals, setTotals] = useState<Totals | null>(null);
-  const [issues, setIssues] = useState<Issue[]>([]);
+  const [importMode, setImportMode] = useState<ImportMode>("merge");
+  const [syncDevelopers, setSyncDevelopers] = useState(true);
+  const [ongoingOnly, setOngoingOnly] = useState(false);
+
+  const [previewing, setPreviewing] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [preview, setPreview] = useState<DryRunResponse | null>(null);
+  const [result, setResult] = useState<CommitResponse | null>(null);
+  const [errorsExpanded, setErrorsExpanded] = useState(false);
   const [error, setError] = useState("");
-  const pinBad = pincode !== "" && !/^[1-9]\d{5}$/.test(pincode);
 
-  async function pick(f: File | undefined) {
-    setError(""); setTotals(null); setIssues([]);
-    if (!f) return;
-    if (f.size > 5_000_000) { setError("File is larger than 5 MB. Split it by district and upload each part."); return; }
-    try {
-      const grid = await readSheetFile(f);
-      if (grid.length < 2) { setError("The file has no data rows."); return; }
-      if (grid.length > 10_001) { setError("More than 10,000 rows. Split the file and upload in parts."); return; }
-      setFile({ fileName: f.name, headers: grid[0].map((h) => h.trim()), rows: grid.slice(1) });
-      setMap(suggestMapping(grid[0]));
-    } catch (e) { setError(e instanceof Error ? e.message : "Could not read this file."); setFile(null); }
-  }
+  const pinBad = pincode !== "" && !/^[1-9]\d{2,5}$/.test(pincode);
+  const busy = previewing || importing;
 
-  async function post(body: Record<string, unknown>) {
-    const res = await fetch("/api/operations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.error || "Import request failed.");
-    return json;
-  }
-
-  async function start() {
-    if (!file) return;
-    if (map.registrationNumber === undefined || map.registrationNumber < 0 || map.projectName === undefined || map.projectName < 0) { setError("Map at least the registration number and project name columns."); return; }
-    setRunning(true); setError(""); setTotals({ ...blank }); setIssues([]); setProgress(0);
-    const batchId = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const acc = { ...blank }; const allIssues: Issue[] = [];
-    const rows = file.rows.map((cells) => {
-      const o: Partial<Record<keyof ImportRow, string>> = {};
-      for (const f of IMPORT_FIELDS) { const i = map[f.key]; if (i !== undefined && i >= 0) o[f.key] = cells[i] ?? ""; }
-      return o;
-    });
-    let failedChunks = 0;
-    for (let at = 0; at < rows.length; at += CHUNK) {
-      const slice = rows.slice(at, at + CHUNK);
-      const last = at + CHUNK >= rows.length;
-      let ok = false;
-      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
-        try {
-          const r = await post({ action: "rera.import", payload: { batchId, fileName: file.fileName, startRow: at + 2, rows: slice, area, pincode, final: last } });
-          const s = r.summary;
-          for (const k of Object.keys(acc) as (keyof Totals)[]) acc[k] += s[k] || 0;
-          allIssues.push(...s.errors);
-          ok = true;
-        } catch (e) {
-          if (attempt === 2) { failedChunks++; allIssues.push({ row: at + 2, reason: `Rows ${at + 2}–${at + slice.length + 1} could not be saved: ${e instanceof Error ? e.message : "error"}. Re-upload the file; completed rows will merge, not duplicate.`, values: "" }); acc.failed += slice.length; acc.total += slice.length; }
-          else await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
-        }
-      }
-      setTotals({ ...acc }); setIssues([...allIssues]); setProgress(Math.min(100, Math.round(((at + slice.length) / rows.length) * 100)));
+  function buildFormData(file: File): FormData {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("importMode", importMode);
+    fd.append("syncDevelopers", String(syncDevelopers));
+    fd.append("ongoingOnly", String(ongoingOnly));
+    if (area.trim()) fd.append("area", area.trim());
+    if (pincode.trim()) fd.append("pincode", pincode.trim());
+    if (defaultDistrict && defaultDistrict !== "All Maharashtra") {
+      fd.append("defaultDistrict", defaultDistrict);
     }
-    if (failedChunks) { try { await post({ action: "rera.import.abort", payload: { batchId } }); } catch { /* batch log already holds the counts */ } }
-    setRunning(false);
-    await refresh();
-    notify(`Import finished: ${acc.inserted} new, ${acc.merged} merged, ${acc.failed} failed`);
+    return fd;
   }
 
-  function downloadIssues() {
-    const esc = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
-    const csv = ["Row,Problem,Values", ...issues.map((i) => [i.row, i.reason, i.values].map(esc).join(","))].join("\n");
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-    a.download = "rera-import-problems.csv"; a.click(); URL.revokeObjectURL(a.href);
+  async function runDryRun(file: File) {
+    if (pinBad) {
+      setError("Pincode filter must be 3 to 6 digits starting with 1–9.");
+      return;
+    }
+    setPreviewing(true);
+    setError("");
+    try {
+      const res = await fetch("/api/rera/import?dryRun=true", {
+        method: "POST",
+        body: buildFormData(file),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json.error || "Could not preview this file.");
+      }
+      setPreview(json as DryRunResponse);
+    } catch (e) {
+      setPreview(null);
+      setError(e instanceof Error ? e.message : "Could not preview this file.");
+    } finally {
+      setPreviewing(false);
+    }
   }
+
+  async function handleFilePick(file: File | undefined) {
+    setError("");
+    setResult(null);
+    setErrorsExpanded(false);
+    setPreview(null);
+    if (!file) {
+      setSelectedFile(null);
+      return;
+    }
+
+    const lower = file.name.trim().toLowerCase();
+    if (/\.xls$/.test(lower)) {
+      setSelectedFile(null);
+      setError(
+        "Legacy .xls binary files are not supported directly. Open in Excel or Google Sheets and export as .xlsx or .csv.",
+      );
+      return;
+    }
+    if (
+      !lower.endsWith(".csv") &&
+      !lower.endsWith(".txt") &&
+      !lower.endsWith(".xlsx")
+    ) {
+      setSelectedFile(null);
+      setError("Unsupported file format. Please upload a .csv or .xlsx file.");
+      return;
+    }
+    if (file.size === 0) {
+      setSelectedFile(null);
+      setError("The selected file is empty.");
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setSelectedFile(null);
+      setError(
+        "File exceeds the 3.5 MB limit (up to 5,000 rows per upload). Split it by district and upload in parts.",
+      );
+      return;
+    }
+
+    setSelectedFile(file);
+    await runDryRun(file);
+  }
+
+  async function handleCommitImport() {
+    if (!selectedFile || pinBad) return;
+    setImporting(true);
+    setError("");
+    try {
+      const res = await fetch("/api/rera/import", {
+        method: "POST",
+        body: buildFormData(selectedFile),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(json.error || "Import failed.");
+      }
+      const commitRes = json as CommitResponse;
+      setResult(commitRes);
+      setErrorsExpanded(commitRes.summary.errors.length > 0 && commitRes.summary.failed > 0);
+      await refresh();
+      onImported?.();
+      notify(
+        `Import complete: ${commitRes.summary.inserted} inserted, ${commitRes.summary.merged} merged, ${commitRes.summary.failed} failed`,
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Import failed.");
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  function clearSelectedFile() {
+    setSelectedFile(null);
+    setPreview(null);
+    setError("");
+    if (inputRef.current) inputRef.current.value = "";
+  }
+
+  function downloadErrorCsv() {
+    if (!result) return;
+    const csv =
+      result.errorCsv || buildImportErrorsCsv(result.summary.errors || []);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `rera-import-errors-${result.batchId || "log"}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const historyRows =
+    importLogs && importLogs.length > 0
+      ? importLogs
+      : data.operations.reraImports;
+
+  const missingRequiredMapping =
+    preview !== null &&
+    (preview.mapping.registrationNumber < 0 || preview.mapping.projectName < 0);
 
   return (
-    <section className="panel rera-config">
-      <div className="panel-head"><div><h2>Import MahaRERA project file</h2><p>Upload a CSV or Excel export you downloaded from the MahaRERA portal. Rows are checked one by one; bad rows are reported and never stop the upload.</p></div><FileSpreadsheet size={16} /></div>
-      <div className="rera-controls">
-        <label className="select-wrap"><select aria-label="Import area filter" value={area} onChange={(e) => setArea(e.target.value)}>{MAHARASHTRA_LOCATIONS.map((l) => <option key={l}>{l}</option>)}</select></label>
-        <input aria-label="Pincode filter" className="field-input" inputMode="numeric" maxLength={6} placeholder="Pincode (optional)" value={pincode} onChange={(e) => setPincode(e.target.value.replace(/\D/g, ""))} />
-        <input ref={input} type="file" accept=".csv,.xlsx,text/csv" hidden onChange={(e) => pick(e.target.files?.[0])} />
-        <button className="btn secondary" disabled={running} onClick={() => input.current?.click()}><Upload size={15} />Choose CSV / Excel</button>
+    <section className="panel rera-config rera-import-panel">
+      <div className="panel-head">
+        <div>
+          <h2>Import MahaRERA project file</h2>
+          <p>
+            Upload a <code>.csv</code> or <code>.xlsx</code> export (up to 3.5 MB
+            / 5,000 rows). Preview detected columns and validation before
+            committing.
+          </p>
+        </div>
+        <FileSpreadsheet size={16} />
       </div>
-      {pinBad && <p className="form-error">Pincode must be 6 digits.</p>}
-      <p className="muted">Only rows in the chosen area / pincode are imported. Existing projects are <b>merged</b>: blanks are filled, phone numbers are added, status and completion date are refreshed, and nothing you typed is overwritten.</p>
-      {error && <p className="form-error" role="alert"><AlertTriangle size={14} /> {error}</p>}
-      {file && (
-        <>
-          <h3>{file.fileName} · {file.rows.length} rows</h3>
-          <div className="table-scroll"><table className="data-table"><thead><tr><th>CRM field</th><th>Column in your file</th><th>First row</th></tr></thead><tbody>
-            {IMPORT_FIELDS.map((f) => (
-              <tr key={f.key}><td>{f.label}{(f.key === "registrationNumber" || f.key === "projectName") && " *"}</td>
-                <td><label className="select-wrap"><select aria-label={`Column for ${f.label}`} value={map[f.key] ?? -1} onChange={(e) => setMap({ ...map, [f.key]: Number(e.target.value) })}><option value={-1}>— not in file —</option>{file.headers.map((h, i) => <option key={i} value={i}>{h || `Column ${i + 1}`}</option>)}</select></label></td>
-                <td className="muted">{(map[f.key] ?? -1) >= 0 ? file.rows[0]?.[map[f.key]] : ""}</td></tr>
-            ))}
-          </tbody></table></div>
-          <button className="btn primary" disabled={running || pinBad} onClick={start}><Upload size={15} />{running ? `Importing… ${progress}%` : "Start import"}</button>
-        </>
-      )}
-      {totals && (
-        <div className="import-summary" role="status">
-          <h3><CheckCircle2 size={15} /> Result</h3>
-          <p>{totals.total} rows read · <b>{totals.inserted}</b> new · <b>{totals.merged}</b> merged · {totals.unchanged} already up to date · {totals.filteredOut} outside filter · <b>{totals.failed}</b> failed · {totals.warnings} warnings</p>
-          {issues.length > 0 && (
-            <>
-              <button className="btn secondary" onClick={downloadIssues}><Download size={14} />Download problem list</button>
-              <ul className="import-issues">{issues.slice(0, 8).map((i, k) => <li key={k}>{i.row ? `Row ${i.row}: ` : ""}{i.reason}</li>)}{issues.length > 8 && <li>…and {issues.length - 8} more in the download.</li>}</ul>
-            </>
+
+      <div className="rera-import-body">
+        <div className="rera-controls rera-import-controls">
+          <label className="select-wrap">
+            <select
+              aria-label="Default district if missing in file"
+              disabled={busy}
+              value={defaultDistrict}
+              onChange={(e) => setDefaultDistrict(e.target.value)}
+            >
+              {MAHARASHTRA_LOCATIONS.map((l) => (
+                <option key={l} value={l}>
+                  {l === "All Maharashtra" ? "Default district: Auto" : l}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <input
+            aria-label="Area or locality filter"
+            className="field-input rera-filter-input"
+            disabled={busy}
+            placeholder="Area / locality filter (optional)"
+            value={area}
+            onChange={(e) => setArea(e.target.value)}
+          />
+
+          <input
+            aria-label="Pincode filter"
+            className="field-input rera-pin-input"
+            disabled={busy}
+            inputMode="numeric"
+            maxLength={6}
+            placeholder="Pincode (optional)"
+            value={pincode}
+            onChange={(e) => setPincode(e.target.value.replace(/\D/g, ""))}
+          />
+
+          <label className="select-wrap">
+            <select
+              aria-label="Duplicate resolution mode"
+              disabled={busy}
+              value={importMode}
+              onChange={(e) => setImportMode(e.target.value as ImportMode)}
+            >
+              <option value="merge">Merge new details (recommended)</option>
+              <option value="skip_existing">Skip existing registrations</option>
+            </select>
+          </label>
+
+          <input
+            ref={inputRef}
+            type="file"
+            accept=".csv,.xlsx,.xls,.txt,text/csv"
+            hidden
+            onChange={(e) => handleFilePick(e.target.files?.[0])}
+          />
+
+          <button
+            className="btn secondary"
+            disabled={busy}
+            type="button"
+            onClick={() => inputRef.current?.click()}
+          >
+            <Upload size={15} />
+            Choose .csv / .xlsx
+          </button>
+
+          {selectedFile && (
+            <button
+              className="btn secondary"
+              disabled={busy || pinBad}
+              type="button"
+              onClick={() => runDryRun(selectedFile)}
+            >
+              <Eye size={14} />
+              {previewing ? "Previewing..." : "Refresh preview"}
+            </button>
           )}
         </div>
-      )}
-      {data.operations.reraImports.length > 0 && (
-        <>
-          <h3>Import history</h3>
-          <div className="table-scroll"><table className="data-table"><thead><tr><th>File</th><th>When</th><th>Rows</th><th>New</th><th>Merged</th><th>Failed</th><th>Status</th></tr></thead><tbody>
-            {data.operations.reraImports.map((h) => <tr key={h.id}><td>{h.fileName}</td><td className="muted nowrap">{h.startedAt.slice(0, 16).replace("T", " ")}</td><td>{h.total}</td><td>{h.inserted}</td><td>{h.merged}</td><td>{h.failed}</td><td>{h.status}</td></tr>)}
-          </tbody></table></div>
-        </>
-      )}
+
+        <div className="rera-import-toggles">
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={syncDevelopers}
+              disabled={busy}
+              onChange={(e) => setSyncDevelopers(e.target.checked)}
+            />
+            <span>Create/Update Developer Partners</span>
+          </label>
+
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={ongoingOnly}
+              disabled={busy}
+              onChange={(e) => setOngoingOnly(e.target.checked)}
+            />
+            <span>Ongoing projects only</span>
+          </label>
+        </div>
+
+        {pinBad && (
+          <p className="form-error">
+            Pincode filter must be 3 to 6 digits (e.g. 400 or 411045).
+          </p>
+        )}
+
+        {error && (
+          <p className="form-error" role="alert">
+            <AlertTriangle size={14} /> {error}
+          </p>
+        )}
+
+        {selectedFile && preview && (
+          <div className="rera-preview-box">
+            <div className="rera-preview-head">
+              <div>
+                <h3>
+                  Dry-run preview · {selectedFile.name} (
+                  {formatFileSize(selectedFile.size)})
+                </h3>
+                <p>
+                  {preview.totalRows.toLocaleString()} data rows detected ·{" "}
+                  <b>{preview.validationPreview.validCount}</b> ready to import
+                  {" · "}
+                  <b>{preview.validationPreview.invalidCount}</b> invalid
+                  {" · "}
+                  {preview.validationPreview.filteredOutCount} outside filter
+                  {" · "}
+                  {preview.validationPreview.warningCount} warnings
+                </p>
+              </div>
+              <button
+                aria-label="Clear selected file"
+                className="btn secondary mini-btn"
+                disabled={busy}
+                type="button"
+                onClick={clearSelectedFile}
+              >
+                <X size={13} />
+                Clear
+              </button>
+            </div>
+
+            {missingRequiredMapping && (
+              <p className="form-error" role="alert">
+                Required columns (Registration number and Project name) could
+                not be auto-detected in this header row. Verify column headers
+                before importing.
+              </p>
+            )}
+
+            <div className="rera-mapping-grid">
+              {IMPORT_FIELDS.map((field) => {
+                const idx = preview.mapping[field.key];
+                const mappedHeader =
+                  idx !== undefined && idx >= 0
+                    ? preview.previewHeaders[idx] || `Column ${idx + 1}`
+                    : null;
+                return (
+                  <div
+                    className={`rera-map-pill ${mappedHeader ? "mapped" : ""}`}
+                    key={field.key}
+                  >
+                    <small>
+                      {field.label}
+                      {(field.key === "registrationNumber" ||
+                        field.key === "projectName") &&
+                        " *"}
+                    </small>
+                    <b>{mappedHeader ?? "Not in file"}</b>
+                  </div>
+                );
+              })}
+            </div>
+
+            {preview.sampleRows.length > 0 && (
+              <div className="table-scroll rera-preview-table-wrap">
+                <table className="data-table rera-preview-table">
+                  <thead>
+                    <tr>
+                      {preview.previewHeaders.map((h, i) => (
+                        <th key={i}>{h || `Col ${i + 1}`}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.sampleRows.slice(0, 5).map((rowCells, rIdx) => (
+                      <tr key={rIdx}>
+                        {preview.previewHeaders.map((_, cIdx) => (
+                          <td key={cIdx}>{rowCells[cIdx] || "—"}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {preview.validationPreview.sampleIssues.length > 0 && (
+              <div className="rera-preview-issues">
+                <strong>
+                  Sample validation issues / warnings (
+                  {preview.validationPreview.sampleIssues.length}):
+                </strong>
+                <ul className="import-issues">
+                  {preview.validationPreview.sampleIssues
+                    .slice(0, 6)
+                    .map((issue, idx) => (
+                      <li key={idx}>
+                        {issue.row ? `Row ${issue.row}: ` : ""}
+                        {issue.reason}
+                      </li>
+                    ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="rera-preview-actions">
+              <button
+                className="btn primary"
+                disabled={busy || pinBad || missingRequiredMapping}
+                type="button"
+                onClick={handleCommitImport}
+              >
+                <Upload size={15} />
+                {importing
+                  ? "Importing into Google Sheets..."
+                  : `Confirm & import (${preview.validationPreview.validCount} rows)`}
+              </button>
+              <span className="muted">
+                Mode:{" "}
+                <b>
+                  {importMode === "merge"
+                    ? "Merge new details"
+                    : "Skip existing"}
+                </b>
+                {syncDevelopers ? " · Sync Developers" : ""}
+                {ongoingOnly ? " · Ongoing only" : ""}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {result && (
+          <div className="import-summary" role="status">
+            <div className="import-summary-head">
+              <h3>
+                <CheckCircle2 size={15} /> Import summary · Batch{" "}
+                <code>{result.batchId}</code>
+              </h3>
+              {result.summary.errors.length > 0 && (
+                <div className="import-summary-actions">
+                  <button
+                    className="btn secondary mini-btn"
+                    type="button"
+                    onClick={() => setErrorsExpanded((v) => !v)}
+                  >
+                    {errorsExpanded ? (
+                      <ChevronUp size={13} />
+                    ) : (
+                      <ChevronDown size={13} />
+                    )}
+                    {errorsExpanded ? "Hide" : "Show"} row issues (
+                    {result.summary.errors.length})
+                  </button>
+                  <button
+                    className="btn secondary mini-btn"
+                    type="button"
+                    onClick={downloadErrorCsv}
+                  >
+                    <Download size={13} />
+                    Download Error Rows CSV
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="import-summary-grid">
+              <div>
+                <small>Total</small>
+                <b>{result.summary.total}</b>
+              </div>
+              <div>
+                <small>Inserted</small>
+                <b>{result.summary.inserted}</b>
+              </div>
+              <div>
+                <small>Merged</small>
+                <b>{result.summary.merged}</b>
+              </div>
+              <div>
+                <small>Skipped</small>
+                <b>{result.summary.skipped}</b>
+              </div>
+              <div>
+                <small>Failed</small>
+                <b>{result.summary.failed}</b>
+              </div>
+            </div>
+
+            {(result.summary.unchanged > 0 ||
+              result.summary.warnings > 0 ||
+              result.summary.withinFileDuplicates > 0) && (
+              <p className="muted import-summary-note">
+                Unchanged: {result.summary.unchanged} · Warnings:{" "}
+                {result.summary.warnings} · In-file duplicates merged/skipped:{" "}
+                {result.summary.withinFileDuplicates}
+              </p>
+            )}
+
+            {errorsExpanded && result.summary.errors.length > 0 && (
+              <div className="table-scroll import-errors-table-wrap">
+                <table className="data-table import-errors-table">
+                  <thead>
+                    <tr>
+                      <th>Row</th>
+                      <th>Problem</th>
+                      <th>Row values</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {result.summary.errors.slice(0, 100).map((issue, idx) => (
+                      <tr key={idx}>
+                        <td className="nowrap">{issue.row || "—"}</td>
+                        <td>{issue.reason}</td>
+                        <td className="muted import-issue-values">
+                          {issue.values || "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {result.summary.errors.length > 100 && (
+                  <p className="muted import-summary-note">
+                    Showing first 100 issues. Use “Download Error Rows CSV” for
+                    all {result.summary.errors.length} issues.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {historyRows.length > 0 && (
+          <div className="rera-import-history">
+            <h3>Import history</h3>
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>File</th>
+                    <th>Type</th>
+                    <th>By</th>
+                    <th>When</th>
+                    <th>Rows</th>
+                    <th>New</th>
+                    <th>Merged</th>
+                    <th>Skipped</th>
+                    <th>Failed</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {historyRows.map((h) => (
+                    <tr key={h.id}>
+                      <td>{h.fileName}</td>
+                      <td className="muted">
+                        {(h.fileType || "file").toUpperCase()}
+                      </td>
+                      <td className="muted">{h.actorName || "—"}</td>
+                      <td className="muted nowrap">
+                        {h.startedAt.slice(0, 16).replace("T", " ")}
+                      </td>
+                      <td>{h.total}</td>
+                      <td>{h.inserted}</td>
+                      <td>{h.merged}</td>
+                      <td>{h.skipped}</td>
+                      <td>{h.failed}</td>
+                      <td>
+                        <span
+                          className={`soft-badge ${h.failed > 0 ? "" : "green"}`}
+                        >
+                          {h.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
     </section>
   );
 }

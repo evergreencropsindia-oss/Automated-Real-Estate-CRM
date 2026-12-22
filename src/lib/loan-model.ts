@@ -1,19 +1,116 @@
-import { VERTICAL_PURPOSES, type Vertical } from "./operations-model";
-import type {
-  financeEvents,
-  lenders,
-  loanApplications,
-  loanProfiles,
-  vaultDocuments,
-} from "@/db/schema";
-export type LoanProfile = typeof loanProfiles.$inferSelect;
-export type Lender = typeof lenders.$inferSelect;
-export type LoanApplication = typeof loanApplications.$inferSelect;
-export type VaultDocument = Omit<
-  typeof vaultDocuments.$inferSelect,
-  "payload" | "checksum"
->;
-export type FinanceEvent = typeof financeEvents.$inferSelect;
+import { LOAN_PURPOSES, VERTICAL_PURPOSES, type Vertical } from "./operations-model";
+
+export interface LoanProfile {
+  id: number;
+  clientId: number;
+  vertical: string;
+  purpose: string;
+  employment: string;
+  monthlyIncome: number;
+  coApplicantIncome: number;
+  existingEmi: number;
+  creditScore: number;
+  age: number;
+  employmentMonths: number;
+  requestedAmount: number;
+  propertyValue: number;
+  tenureYears: number;
+  city: string;
+  propertyType: string;
+  entityType: string;
+  businessName: string;
+  annualTurnover: number;
+  businessMonths: number;
+  commodity: string;
+  collateralType: string;
+  consent: boolean;
+  notes: string;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface Lender {
+  id: number;
+  name: string;
+  kind: string;
+  product: string;
+  verticals: string;
+  purposes: string;
+  minAnnualTurnover: number;
+  minBusinessMonths: number;
+  commodities: string;
+  collateralTypes: string;
+  color: string;
+  active: boolean;
+  demo: boolean;
+  rateBps: number;
+  minCreditScore: number;
+  minMonthlyIncome: number;
+  maxFoir: number;
+  maxLtv: number;
+  minAge: number;
+  maxAgeAtMaturity: number;
+  minEmploymentMonths: number;
+  maxTenureYears: number;
+  minAmount: number;
+  maxAmount: number;
+  feeBps: number;
+  employments: string;
+  propertyTypes: string;
+  cities: string;
+  requiredDocuments: string;
+  contactName: string;
+  contactEmail: string;
+  turnaroundDays: number;
+  notes: string;
+  reviewedAt: string;
+  updatedAt: string;
+}
+
+export interface LoanApplication {
+  id: number;
+  clientId: number;
+  lenderId: number;
+  status: string;
+  reference: string;
+  requestedAmount: number;
+  sanctionedAmount: number;
+  rateBps: number;
+  tenureYears: number;
+  notes: string;
+  createdById: number | null;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface VaultDocument {
+  id: number;
+  clientId: number;
+  category: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  encrypted: boolean;
+  demo: boolean;
+  status: string;
+  note: string;
+  expiresAt: string | null;
+  uploadedById: number | null;
+  reviewedById: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FinanceEvent {
+  id: number;
+  clientId: number | null;
+  actorId: number | null;
+  actorName: string;
+  kind: string;
+  body: string;
+  createdAt: string;
+}
+
 export type FinanceData = {
   profiles: LoanProfile[];
   lenders: Lender[];
@@ -28,7 +125,6 @@ export const EMPLOYMENTS = [
   "Self-employed",
   "Professional",
 ] as const;
-import { LOAN_PURPOSES } from "./operations-model";
 export const PURPOSES = LOAN_PURPOSES;
 export const PROPERTY_TYPES = [
   "Apartment",

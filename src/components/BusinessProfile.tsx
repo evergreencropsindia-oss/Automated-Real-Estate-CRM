@@ -15,7 +15,7 @@ import {
   Wand2,
   Zap,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useCRM } from "./context";
 import { Heading } from "./WorkPages";
 
@@ -50,7 +50,9 @@ export default function BusinessProfilePage() {
   const b = data.business;
   const canEdit = data.permissions.manageBusiness;
   const [copied, setCopied] = useState("");
-  const [completed, setCompleted] = useState(false);
+  const [completedFor, setCompletedFor] = useState<string | null>(null);
+  const statusKey = `${b.whatsappStatus}\0${b.name}`;
+  const completed = completedFor === statusKey;
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const scores =
     ([
@@ -69,7 +71,6 @@ export default function BusinessProfilePage() {
       11) *
     100;
   const webhook = `${origin}/api/incoming/whatsapp`;
-  useEffect(() => setCompleted(false), [b.whatsappStatus, b.name]);
   const copy = async (text: string, key: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -161,7 +162,7 @@ export default function BusinessProfilePage() {
             e.preventDefault();
             const f = Object.fromEntries(new FormData(e.currentTarget));
             const res = await act("business.save", { ...f, autoAssign: true });
-            if (res.ok) setCompleted(true);
+            if (res.ok) setCompletedFor(statusKey);
           }}
         >
           <section className="panel">

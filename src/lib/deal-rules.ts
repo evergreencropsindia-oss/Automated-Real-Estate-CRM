@@ -1,29 +1,37 @@
 // Pure rules for the buyer timeline, unit inventory and commission maths.
-import { STAGES } from "./model";
+import { ACTIVE_BUYER_STAGES, normalizeStage, STAGES } from "./model";
+import { UNIT_STATUSES, type UnitStatus } from "./units-model";
+
+export { UNIT_STATUSES, type UnitStatus };
 
 // ---------------------------------------------------------------- Buyer stages
-export const TIMELINE_STAGES = STAGES.filter((s) => s !== "Cancelled");
+export const TIMELINE_STAGES = ACTIVE_BUYER_STAGES;
 
 export type StageCheck = { ok: true } | { ok: false; error: string };
 
 /**
  * Forward moves are always allowed. Backward moves need a reason of at least
- * 3 characters. Cancelled needs a lost reason. Closed/cancelled leads can only
- * be re-opened by an explicit reason too.
+ * 3 characters. Cancelled needs a lost reason. On hold needs a short reason.
+ * Closed/cancelled/on-hold leads can only be re-opened by an explicit reason too.
  */
 export function checkStageMove(from: string, to: string, reason: string, opts: { unitId?: string; lostReason?: string } = {}): StageCheck {
-  if (!(STAGES as readonly string[]).includes(to)) return { ok: false, error: "Choose an available pipeline stage." };
-  if (from === to) return { ok: true };
-  const fi = TIMELINE_STAGES.indexOf(from as never);
-  const ti = TIMELINE_STAGES.indexOf(to as never);
+  const fromNorm = normalizeStage(from);
+  const toNorm = normalizeStage(to);
+  if (!(STAGES as readonly string[]).includes(toNorm)) return { ok: false, error: "Choose an available pipeline stage." };
+  if (fromNorm === toNorm) return { ok: true };
+  const fi = TIMELINE_STAGES.indexOf(fromNorm as never);
+  const ti = TIMELINE_STAGES.indexOf(toNorm as never);
   const r = reason.trim();
-  if (to === "Cancelled") {
+  if (toNorm === "Cancelled") {
     return (opts.lostReason || r).trim().length >= 3 ? { ok: true } : { ok: false, error: "Add a lost reason before cancelling this lead." };
   }
-  if (["Booked", "Agreement", "Registration"].includes(to) && !opts.unitId) {
-    return { ok: false, error: `Link a unit before moving to ${to}.` };
+  if (toNorm === "On hold") {
+    return r.length >= 3 ? { ok: true } : { ok: false, error: "Add a reason before placing this lead on hold." };
   }
-  const backward = from === "Cancelled" || (fi !== -1 && ti !== -1 && ti < fi);
+  if (["Booked", "Agreement", "Registration"].includes(toNorm) && !opts.unitId) {
+    return { ok: false, error: `Link a unit before moving to ${toNorm}.` };
+  }
+  const backward = fromNorm === "Cancelled" || fromNorm === "On hold" || (fi !== -1 && ti !== -1 && ti < fi);
   if (backward && r.length < 3) return { ok: false, error: "Moving a lead backward needs a short reason." };
   return { ok: true };
 }
@@ -35,13 +43,24 @@ export function buildTimeline(parts: {
   stageChanges: Array<{ createdAt: string; fromStage: string; toStage: string; reason: string }>;
   visits: Array<{ scheduledAt: string; status: string; note: string }>;
   activities: Array<{ createdAt: string; kind: string; body: string }>;
-  followups: Array<{ dueAt: string | null; title: string; status: string }>;
+  followups: Array<{ dueAt?: string | null; scheduledAt?: string | null; snoozedUntil?: string | null; title: string; status: string; kind?: string }>;
+  quotations?: Array<{ createdAt: string; reference: string; status: string; grandTotal?: number }>;
+  loans?: Array<{ updatedAt?: string; createdAt: string; status: string; requestedAmount?: number; lenderName?: string }>;
 }): TimelineEvent[] {
   const out: TimelineEvent[] = [];
   for (const s of parts.stageChanges) out.push({ at: s.createdAt, kind: "stage", title: `${s.fromStage || "Created"} → ${s.toStage}`, detail: s.reason });
   for (const v of parts.visits) out.push({ at: v.scheduledAt, kind: "visit", title: `Site visit · ${v.status}`, detail: v.note });
   for (const a of parts.activities) out.push({ at: a.createdAt, kind: "activity", title: a.kind, detail: a.body });
-  for (const f of parts.followups) if (f.dueAt) out.push({ at: f.dueAt, kind: "followup", title: `Follow-up · ${f.status}`, detail: f.title });
+  for (const f of parts.followups) {
+    const at = f.status === "Snoozed" && f.snoozedUntil ? f.snoozedUntil : (f.snoozedUntil || f.scheduledAt || f.dueAt);
+    if (at) out.push({ at, kind: "followup", title: `${f.kind ? f.kind : "Follow-up"} · ${f.status}`, detail: f.title });
+  }
+  for (const q of parts.quotations ?? []) {
+    out.push({ at: q.createdAt, kind: "activity", title: `Quotation · ${q.status}`, detail: `${q.reference}${q.grandTotal ? ` (₹${Math.round(q.grandTotal).toLocaleString("en-IN")})` : ""}` });
+  }
+  for (const l of parts.loans ?? []) {
+    out.push({ at: l.updatedAt || l.createdAt, kind: "activity", title: `Loan · ${l.status}`, detail: `${l.lenderName ? `${l.lenderName} · ` : ""}${l.requestedAmount ? `₹${Math.round(l.requestedAmount).toLocaleString("en-IN")}` : ""}`.trim() });
+  }
   return out.filter((e) => e.at).sort((a, b) => a.at.localeCompare(b.at));
 }
 
@@ -64,9 +83,12 @@ export function followUpState(nextAt: string | null | undefined, now = new Date(
 }
 
 // ------------------------------------------------------------------- Units
-export const UNIT_STATUSES = ["Available", "Booked", "Sold"] as const;
-export type UnitStatus = (typeof UNIT_STATUSES)[number];
-const UNIT_FLOW: Record<UnitStatus, UnitStatus[]> = { Available: ["Booked"], Booked: ["Sold", "Available"], Sold: [] };
+const UNIT_FLOW: Record<UnitStatus, UnitStatus[]> = {
+  Available: ["On hold", "Booked"],
+  "On hold": ["Available", "Booked"],
+  Booked: ["Sold", "Available"],
+  Sold: [],
+};
 
 export function checkUnitMove(from: UnitStatus, to: UnitStatus, opts: { buyerLeadId?: string; reason?: string; canReverseSold?: boolean } = {}): StageCheck {
   if (from === to) return { ok: false, error: `Unit is already ${from}.` };

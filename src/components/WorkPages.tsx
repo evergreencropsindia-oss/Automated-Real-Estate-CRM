@@ -6,11 +6,15 @@ import {
   STAGES,
   dateLabel,
   due,
+  followupAlertState,
   money,
+  normalizeStage,
   periodStart,
   relativeDay,
   stageClass,
+  stageLabel,
   timeLabel,
+  type FollowUp,
 } from "@/lib/model";
 import {
   ArrowDownToLine,
@@ -18,8 +22,10 @@ import {
   ArrowUpRight,
   BedDouble,
   Building2,
+  CalendarClock,
   CalendarDays,
   CalendarPlus,
+  Check,
   ChevronLeft,
   ChevronRight,
   Clock3,
@@ -31,6 +37,7 @@ import {
   MapPin,
   Maximize,
   MessageCircle,
+  Phone,
   Plus,
   Search,
   ShieldCheck,
@@ -40,6 +47,13 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useCRM } from "./context";
+import {
+  FollowupCancelModal,
+  FollowupCompleteModal,
+  FollowupScheduleModal,
+  FollowupSnoozeModal,
+  StageTransitionModal,
+} from "./TimelineModals";
 import { Avatar, Empty, Select, Source, Stage, PanelHead, downloadExcel } from "./ui";
 
 export function Heading({
@@ -692,26 +706,18 @@ export function SiteVisits() {
   );
 }
 export function Pipeline() {
-  const { data, open, openLead, act } = useCRM();
+  const { data, open, openLead, act, busy } = useCRM();
   const [q, setQ] = useState(""),
     [period, setPeriod] = useState("This month"),
     [over, setOver] = useState(""),
     [limits, setLimits] = useState<Record<string, number>>({}),
-    [pending, setPending] = useState<{ id: number; stage: string } | null>(null),
-    [reason, setReason] = useState("");
+    [pending, setPending] = useState<{ id: number; stage: string } | null>(null);
   const filtered = data.leads.filter(
     (l) =>
       Date.parse(l.createdAt) >= +periodStart(period, new Date(data.now)) &&
       `${l.name} ${l.location}`.toLowerCase().includes(q.toLowerCase()),
   );
-  const applyStage = async () => {
-    if (!pending || reason.trim().length < 3) return;
-    const r = await act("lead.stage", { id: pending.id, stage: pending.stage, reason });
-    if (r.ok) {
-      setPending(null);
-      setReason("");
-    }
-  };
+  const pendingLead = pending ? data.leads.find((l) => l.id === pending.id) : undefined;
   return (
     <div className="page-enter">
       <Heading
@@ -746,7 +752,7 @@ export function Pipeline() {
       </p>
       <div className="kanban kanban-five">
         {STAGES.map((stage) => {
-          const ls = filtered.filter((l) => l.stage === stage),
+          const ls = filtered.filter((l) => normalizeStage(l.stage) === stage),
             limit = limits[stage] || 6;
           return (
             <section
@@ -762,22 +768,27 @@ export function Pipeline() {
                 setOver("");
                 const id = Number(e.dataTransfer.getData("text/plain"));
                 const lead = data.leads.find((l) => l.id === id);
-                if (lead && lead.stage !== stage) {
+                if (lead && normalizeStage(lead.stage) !== stage) {
                   setPending({ id, stage });
-                  setReason(suggestedReason(stage));
                 }
               }}
             >
               <div className="kanban-title">
                 <i />
-                <h3>{stage}</h3>
+                <h3>{stageLabel(stage)}</h3>
                 <small>{ls.length}</small>
               </div>
               <div className="pipeline-value">
                 {data.permissions.viewFinancials
                   ? money(ls.reduce((n, l) => n + l.budget, 0))
                   : "Restricted"}{" "}
-                <span>{stage === "Cancelled" ? "lost value" : "pipeline value"}</span>
+                <span>
+                  {stage === "Cancelled"
+                    ? "lost value"
+                    : stage === "On hold"
+                      ? "on-hold value"
+                      : "pipeline value"}
+                </span>
               </div>
               {ls.slice(0, limit).map((l) => (
                 <button
@@ -810,7 +821,11 @@ export function Pipeline() {
               ))}
               {!ls.length && (
                 <div className="drop-empty">
-                  {stage === "Cancelled" ? "No cancelled leads" : "Drop a lead here"}
+                  {stage === "Cancelled"
+                    ? "No cancelled leads"
+                    : stage === "On hold"
+                      ? "No leads on hold"
+                      : "Drop a lead here"}
                 </div>
               )}
               {ls.length > limit && (
@@ -856,10 +871,10 @@ export function Pipeline() {
                       </div>
                     </td>
                     <td className="nowrap">
-                      <span className="stage-pill-chip">{c.fromStage}</span>
+                      <span className="stage-pill-chip">{stageLabel(c.fromStage)}</span>
                       <ArrowRight size={11} className="muted" />
                       <span className={`stage-pill-chip to ${stageClass(c.toStage)}`}>
-                        {c.toStage}
+                        {stageLabel(c.toStage)}
                       </span>
                     </td>
                     <td className="reason-cell">{c.reason}</td>
@@ -881,125 +896,119 @@ export function Pipeline() {
           </Empty>
         )}
       </section>
-      {pending && (
-        <div
-          className="modal-backdrop"
-          onMouseDown={(e) => e.target === e.currentTarget && setPending(null)}
-        >
-          <div
-            className="modal stage-reason-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Stage change reason"
-          >
-            <div className="modal-heading">
-              <div>
-                <h2>Move to {pending.stage}</h2>
-                <p>
-                  Record why this lead is changing stage — it stays on the
-                  lead’s timeline.
-                </p>
-              </div>
-              <button className="icon-btn" aria-label="Close dialog" onClick={() => setPending(null)}>
-                <X size={19} />
-              </button>
-            </div>
-            <div className="modal-body form-body">
-              <div className="stage-shift-preview">
-                <span className="stage-pill-chip">
-                  {data.leads.find((l) => l.id === pending.id)?.stage}
-                </span>
-                <ArrowRight size={16} />
-                <span className={`stage-pill-chip to ${stageClass(pending.stage)}`}>
-                  {pending.stage}
-                </span>
-              </div>
-              <label className="field">
-                Why is this lead moving? <em>*</em>
-                <textarea
-                  autoFocus
-                  rows={3}
-                  maxLength={600}
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                  placeholder={
-                    pending.stage === "Cancelled"
-                      ? "e.g. Client purchased directly; budget too low for our inventory"
-                      : pending.stage === "Deal closed"
-                        ? "e.g. Registration completed at Palm Grove Villas"
-                        : "e.g. Budget and location confirmed, ready for a site visit"
-                  }
-                />
-                <small>{600 - reason.length} characters left · minimum 3</small>
-              </label>
-              <div className="quick-reasons">
-                {reasonOptions(pending.stage).map((r) => (
-                  <button type="button" key={r} onClick={() => setReason(r)}>
-                    {r}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="modal-footer">
-              <button className="btn secondary" onClick={() => setPending(null)}>
-                Cancel
-              </button>
-              <button
-                className="btn primary"
-                disabled={reason.trim().length < 3}
-                onClick={applyStage}
-              >
-                <ArrowRight size={14} />
-                Move to {pending.stage}
-              </button>
-            </div>
-          </div>
-        </div>
+      {pending && pendingLead && (
+        <StageTransitionModal
+          lead={pendingLead}
+          targetStage={pending.stage}
+          properties={data.properties}
+          units={data.operations.units}
+          busy={busy}
+          onClose={() => setPending(null)}
+          onSubmit={async (payload) => {
+            const r = await act("lead.stage", { id: pendingLead.id, ...payload });
+            if (r.ok) setPending(null);
+          }}
+        />
       )}
     </div>
   );
 }
-const reasonOptions = (to: string) =>
-  (({
-    Cancelled: [
-      "Budget did not match available inventory",
-      "Client purchased through another channel",
-      "Not responding after repeated follow-ups",
-      "Requirement outside our service areas",
-    ],
-    "Deal closed": [
-      "Registration completed with the developer",
-      "Token amount received and agreement signed",
-    ],
-    "Site visit": [
-      "Requirements confirmed, visit scheduled",
-      "Client shortlisted projects and agreed to visit",
-    ],
-    Interested: [
-      "Budget and location confirmed on WhatsApp",
-      "Matched inventory shared, awaiting response",
-    ],
-    New: ["Fresh enquiry captured", "Inbound lead qualified for assessment"],
-  } as Record<string, string[]>)[to]) || ["Stage updated after discussion with the client"];
-const suggestedReason = (to: string) => reasonOptions(to)[0];
 function ChevronDownSmall(){return <span aria-hidden="true">↓</span>;}
+
+const ALERT_RANK: Record<string, number> = {
+  missed: 0,
+  overdue: 1,
+  due_soon: 2,
+  today: 3,
+  upcoming: 4,
+  closed: 5,
+};
+
+const ALERT_BADGE_CLASS: Record<string, string> = {
+  missed: "bg-[#fdece6] text-[#a54531]",
+  overdue: "bg-[#fdece6] text-[#a54531]",
+  due_soon: "bg-[#fbefdc] text-[#9b6520]",
+  today: "bg-[#fbefdc] text-[#9b6520]",
+  upcoming: "bg-[#e8f4ed] text-[#167a54]",
+};
+
 export function FollowUps() {
   const { data, openLead, act, busy, go } = useCRM();
-  const [tab, setTab] = useState("Due now");
-  const now = Date.parse(data.now);
-  const list = data.leads.filter((l) =>
+  const [tab, setTab] = useState("Scheduled & Overdue");
+  const [scheduling, setScheduling] = useState(false);
+  const [completing, setCompleting] = useState<FollowUp | null>(null);
+  const [snoozing, setSnoozing] = useState<FollowUp | null>(null);
+  const [cancelling, setCancelling] = useState<FollowUp | null>(null);
+
+  const nowDate = new Date(data.now);
+  const now = +nowDate;
+  const openScheduled = data.followUps
+    .filter((f) => ["Scheduled", "Snoozed", "Missed"].includes(f.status))
+    .map((f) => {
+      const alert = followupAlertState(f, nowDate);
+      const effectiveAt =
+        f.status === "Snoozed" && f.snoozedUntil ? f.snoozedUntil : f.scheduledAt;
+      return { f, alert, effectiveAt };
+    })
+    .sort(
+      (a, b) =>
+        (ALERT_RANK[a.alert] ?? 5) - (ALERT_RANK[b.alert] ?? 5) ||
+        a.effectiveAt.localeCompare(b.effectiveAt),
+    );
+
+  const inactiveList = data.leads.filter((l) =>
     due(l, data.settings.followupDays, now),
   );
-  const history = data.activities.filter((a) => a.kind === "followup");
+
+  const closedFollowUps = data.followUps.filter((f) =>
+    ["Completed", "Cancelled"].includes(f.status),
+  );
+  const activityHistory = data.activities.filter((a) => a.kind === "followup");
+
+  type HistoryRow = {
+    key: string;
+    leadId: number;
+    title: string;
+    body: string;
+    at: string;
+    status: string;
+  };
+
+  const historyItems: HistoryRow[] = [
+    ...closedFollowUps.map((f) => ({
+      key: `fu-${f.id}`,
+      leadId: f.leadId,
+      title: `${f.kind} · ${f.title}`,
+      body: f.outcome || f.note || `Follow-up ${f.status.toLowerCase()}`,
+      at: f.completedAt || f.updatedAt || f.scheduledAt,
+      status: f.status,
+    })),
+    ...activityHistory.map((a) => ({
+      key: `act-${a.id}`,
+      leadId: a.leadId,
+      title: "Auto-nudge follow-up",
+      body: a.body,
+      at: a.createdAt,
+      status: a.status,
+    })),
+  ].sort((a, b) => b.at.localeCompare(a.at));
+
   return (
     <div className="page-enter">
       <Heading
         title="Follow-ups"
-        description="Keep the conversation going with timely, personalized reminders."
+        description="Manage dated buyer reminders, overdue tasks, and automated inactivity nudges."
       >
         <button className="btn secondary" onClick={() => go("Automations")}>
           <SlidersHorizontal size={15} />
           Manage automation
+        </button>
+        <button
+          className="btn primary"
+          onClick={() => setScheduling(true)}
+        >
+          <Plus size={16} />
+          Schedule follow-up
         </button>
       </Heading>
       <div className="info-banner">
@@ -1014,7 +1023,7 @@ export function FollowUps() {
           </b>
           <p>
             Opted-in leads receive a reminder after {data.settings.followupDays}{" "}
-            days without a reply. Sample leads generate drafts only.
+            days without a reply. Scheduled reminders also trigger alerts before due time.
           </p>
         </div>
         <span
@@ -1026,8 +1035,9 @@ export function FollowUps() {
       <section className="panel">
         <div className="tabs">
           {[
-            ["Due now", list.length],
-            ["Activity log", history.length],
+            ["Scheduled & Overdue", openScheduled.length],
+            ["Inactive (Auto-nudge)", inactiveList.length],
+            ["History", historyItems.length],
           ].map(([t, n]) => (
             <button
               key={t}
@@ -1039,7 +1049,150 @@ export function FollowUps() {
             </button>
           ))}
         </div>
-        {tab === "Due now" ? (
+        {tab === "Scheduled & Overdue" ? (
+          <>
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Lead</th>
+                    <th>Follow-up</th>
+                    <th>Due</th>
+                    <th>Status</th>
+                    <th>Assignee</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {openScheduled.map(({ f, alert, effectiveAt }) => {
+                    const l = data.leads.find((x) => x.id === f.leadId);
+                    const assignee = data.members.find((m) => m.id === f.assigneeId);
+                    return (
+                      <tr key={f.id}>
+                        <td>
+                          <button
+                            className="person-cell left"
+                            onClick={() => openLead(f.leadId)}
+                          >
+                            <Avatar name={l?.name || "Lead"} color={l?.color} />
+                            <span>
+                              <b>{l?.name || `Lead #${f.leadId}`}</b>
+                              <small>{l?.location || l?.phone || "—"}</small>
+                            </span>
+                          </button>
+                        </td>
+                        <td>
+                          <div className="followup-cell grid gap-0.5">
+                            <div>
+                              <span className="soft-badge">{f.kind}</span>{" "}
+                              <b>{f.title}</b>
+                            </div>
+                            {f.note && <small className="muted">{f.note}</small>}
+                          </div>
+                        </td>
+                        <td className="nowrap">
+                          <span className="inline-icon">
+                            <Clock3 size={13} />
+                            {relativeDay(effectiveAt, nowDate)} · {timeLabel(effectiveAt)}
+                          </span>
+                        </td>
+                        <td>
+                          <span
+                            className={`fu-alert-pill inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              ALERT_BADGE_CLASS[alert] || "bg-[#f0f2ef] text-[#58675c]"
+                            }`}
+                          >
+                            {({
+                              missed: "Missed",
+                              overdue: "Overdue",
+                              due_soon: "Due soon",
+                              today: "Due today",
+                              upcoming: "Upcoming",
+                            } as Record<string, string>)[alert] || f.status}
+                          </span>
+                        </td>
+                        <td className="nowrap muted">
+                          {assignee?.name || "Team"}
+                        </td>
+                        <td>
+                          <div className="followup-row-actions flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              className="btn mini-btn primary"
+                              onClick={() => setCompleting(f)}
+                            >
+                              <Check size={12} />
+                              Complete
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              className="btn mini-btn secondary"
+                              onClick={() => {
+                                const baseMs = Math.max(Date.now(), now);
+                                void act("followup.snooze", {
+                                  id: f.id,
+                                  snoozedUntil: new Date(baseMs + DAY).toISOString(),
+                                  reason: "Snoozed +1 day",
+                                });
+                              }}
+                            >
+                              Snooze +1d
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              className="btn mini-btn secondary"
+                              onClick={() => setSnoozing(f)}
+                            >
+                              Reschedule
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              className="btn mini-btn secondary"
+                              onClick={() => setCancelling(f)}
+                            >
+                              Cancel
+                            </button>
+                            {l?.phone && (
+                              <a
+                                href={`tel:${l.phone}`}
+                                className="btn mini-btn secondary"
+                                title={`Call ${l.phone}`}
+                              >
+                                <Phone size={12} />
+                                Call
+                              </a>
+                            )}
+                            {l?.phone && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                className="btn mini-btn secondary"
+                                onClick={() => act("lead.followup", { id: l.id })}
+                                title="Send or draft WhatsApp follow-up"
+                              >
+                                <MessageCircle size={12} />
+                                WhatsApp
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {!openScheduled.length && (
+              <Empty icon={CalendarClock} title="No scheduled follow-ups">
+                Schedule a follow-up to track calls, visits, and document checks on time.
+              </Empty>
+            )}
+          </>
+        ) : tab === "Inactive (Auto-nudge)" ? (
           <>
             <div className="table-scroll">
               <table className="data-table">
@@ -1052,7 +1205,7 @@ export function FollowUps() {
                   </tr>
                 </thead>
                 <tbody>
-                  {list.map((l) => (
+                  {inactiveList.map((l) => (
                     <tr key={l.id}>
                       <td>
                         <button
@@ -1081,7 +1234,7 @@ export function FollowUps() {
                         </span>
                       </td>
                       <td>
-                        <Stage stage={l.stage} />
+                        <Stage stage={normalizeStage(l.stage)} />
                       </td>
                       <td>
                         <button
@@ -1100,37 +1253,39 @@ export function FollowUps() {
                 </tbody>
               </table>
             </div>
-            {!list.length && (
+            {!inactiveList.length && (
               <Empty icon={ListChecks} title="You’re all caught up">
-                No leads are waiting for a follow-up right now.
+                No inactive leads are waiting for an auto-nudge right now.
               </Empty>
             )}
           </>
         ) : (
           <div className="followup-history">
-            {history.map((a) => {
-              const l = data.leads.find((l) => l.id === a.leadId);
+            {historyItems.map((h) => {
+              const l = data.leads.find((x) => x.id === h.leadId);
               return (
                 <button
-                  key={a.id}
+                  key={h.key}
                   className="history-row"
-                  onClick={() => openLead(a.leadId)}
+                  onClick={() => openLead(h.leadId)}
                 >
                   <span className="notice-icon mint">
                     <MessageCircle size={16} />
                   </span>
                   <span>
-                    <b>{l?.name}</b>
-                    <p>{a.body}</p>
+                    <b>
+                      {l?.name || `Lead #${h.leadId}`} · {h.title}
+                    </b>
+                    <p>{h.body}</p>
                     <small>
-                      {dateLabel(a.createdAt)} · {timeLabel(a.createdAt)}
+                      {dateLabel(h.at)} · {timeLabel(h.at)}
                     </small>
                   </span>
-                  <span className="status-pill">{a.status}</span>
+                  <span className="status-pill">{h.status}</span>
                 </button>
               );
             })}
-            {!history.length && (
+            {!historyItems.length && (
               <Empty icon={MessageCircle} title="No follow-ups recorded yet">
                 Completed reminders and saved drafts will appear here.
               </Empty>
@@ -1138,6 +1293,56 @@ export function FollowUps() {
           </div>
         )}
       </section>
+
+      {scheduling && (
+        <FollowupScheduleModal
+          leads={data.leads}
+          nowIso={data.now}
+          busy={busy}
+          onClose={() => setScheduling(false)}
+          onSubmit={async (payload) => {
+            const r = await act("followup.schedule", payload);
+            if (r.ok) setScheduling(false);
+          }}
+        />
+      )}
+      {completing && (
+        <FollowupCompleteModal
+          followUp={completing}
+          leadName={data.leads.find((l) => l.id === completing.leadId)?.name}
+          busy={busy}
+          onClose={() => setCompleting(null)}
+          onSubmit={async (payload) => {
+            const r = await act("followup.complete", payload);
+            if (r.ok) setCompleting(null);
+          }}
+        />
+      )}
+      {snoozing && (
+        <FollowupSnoozeModal
+          followUp={snoozing}
+          leadName={data.leads.find((l) => l.id === snoozing.leadId)?.name}
+          nowIso={data.now}
+          busy={busy}
+          onClose={() => setSnoozing(null)}
+          onSubmit={async (payload) => {
+            const r = await act("followup.snooze", payload);
+            if (r.ok) setSnoozing(null);
+          }}
+        />
+      )}
+      {cancelling && (
+        <FollowupCancelModal
+          followUp={cancelling}
+          leadName={data.leads.find((l) => l.id === cancelling.leadId)?.name}
+          busy={busy}
+          onClose={() => setCancelling(null)}
+          onSubmit={async (payload) => {
+            const r = await act("followup.cancel", payload);
+            if (r.ok) setCancelling(null);
+          }}
+        />
+      )}
     </div>
   );
 }

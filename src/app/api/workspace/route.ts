@@ -17,13 +17,16 @@ import {
   CLIENT_TYPES,
   linkClientForLead,
 } from "@/lib/business";
+import { checkStageMove } from "@/lib/deal-rules";
 import { openDealTask } from "@/lib/deal-task";
 import { closeLeadUnit, moveLeadStage, scheduleLeadFollowup } from "@/lib/deal-store";
 import { normalizeLoan, saveLoanProfile } from "@/lib/finance-service";
 import {
   CATEGORY_TYPES,
   COLORS,
+  FOLLOWUP_KINDS,
   money,
+  normalizeStage,
   PROPERTY_CATEGORIES,
   SOURCES,
   STAGES,
@@ -44,8 +47,10 @@ import {
 } from "@/lib/sheets-db";
 import {
   addAudit,
+  bookUnitAtomic,
   createActivity,
   createClient,
+  createFollowUp,
   createLead,
   createMember,
   createProperty,
@@ -55,6 +60,7 @@ import {
   deleteClient,
   deleteDealTasksByLeadId,
   deleteFinanceEventsByClientId,
+  deleteFollowUpsByLeadId,
   deleteLead,
   deleteLoanApplicationsByClientId,
   deleteLoanProfilesByClientId,
@@ -68,10 +74,13 @@ import {
   deleteVisit,
   deleteVisitsByLeadId,
   findClientById,
+  findDealTaskByLeadId,
   findDeveloperById,
+  findFollowUpById,
   findLeadById,
   findMemberById,
   findPropertyById,
+  findUnitById,
   findVisitById,
   getPermissionsMatrix,
   getSettings,
@@ -85,14 +94,18 @@ import {
   listVisits,
   savePermissionRole,
   saveSettings,
+  syncOpenFollowUpsAssignee,
   updateClient,
   updateDealTask,
+  updateFollowUp,
   updateInvoice,
   updateLead,
   updateMember,
   updateProperty,
   updateTask,
   updateVisit,
+  UnitStoreError,
+  type LeadRow,
   type MemberRow,
 } from "@/lib/sheets-store";
 import { ensureWorkspace, loadWorkspace } from "@/lib/workspace";
@@ -362,24 +375,111 @@ export async function POST(req: NextRequest) {
       await updateLead(l.id, { unread: false });
     } else if (action === "lead.stage") {
       const l = await findLead(p.id);
-      demand(STAGES.includes(p.stage), "Choose an available pipeline stage.");
-      if (p.stage === "Deal closed") allow("closeDeals", "Close deals");
+      const targetStage = normalizeStage(p.stage);
+      demand(
+        (STAGES as readonly string[]).includes(targetStage),
+        "Choose an available pipeline stage.",
+      );
+      if (targetStage === "Deal closed") allow("closeDeals", "Close deals");
+      const unitId = p.unitId
+        ? num(p.unitId)
+        : (l.activeUnitId ?? l.unitId ?? null);
+      if (targetStage === "Booked" && unitId) {
+        demand(
+          perms.closeDeals || perms.manageBilling,
+          `Your ${user.role} access does not include: Close deals or Manage billing.`,
+        );
+      }
       const reason = text(p.reason, 600);
       demand(
         reason.length >= 3,
         "Add a short note explaining why this lead is moving stage.",
       );
-      await moveLeadStage({ leadId: l.id, to: p.stage, reason, lostReason: text(p.lostReason, 300), actorId: user.id });
-      const changed = l.stage !== p.stage;
-      await updateLead(l.id, { stage: p.stage });
+      const lostReason = text(p.lostReason, 300);
+      const stageCheck = checkStageMove(l.stage, targetStage, reason, {
+        unitId: unitId ? String(unitId) : undefined,
+        lostReason,
+      });
+      demand(stageCheck.ok, stageCheck.ok ? "" : stageCheck.error);
+      if (targetStage === "Booked" && unitId) {
+        const unit = await findUnitById(unitId);
+        demand(unit, "Unit not found.");
+        const alreadyBookedToSameLead =
+          unit.status === "Booked" && unit.buyerLeadId === l.id;
+        if (!alreadyBookedToSameLead) {
+          await bookUnitAtomic({
+            unitId: unit.id,
+            leadId: l.id,
+            clientId: l.clientId,
+            actorId: user.id,
+          });
+        }
+      } else if (p.unitId && unitId) {
+        const unit = await findUnitById(unitId);
+        demand(unit, "Unit not found.");
+        demand(
+          !unit.buyerLeadId ||
+            unit.buyerLeadId === l.id ||
+            unit.status === "Available" ||
+            unit.status === "On hold",
+          "That unit is already booked for another buyer.",
+        );
+      }
+      await moveLeadStage({
+        leadId: l.id,
+        to: targetStage,
+        reason,
+        lostReason,
+        actorId: user.id,
+        unitId,
+      });
+      const nowIso = new Date().toISOString();
+      const prevStageMs = Date.parse(l.stageUpdatedAt || l.createdAt);
+      const durationHours = Number.isFinite(prevStageMs)
+        ? Math.max(0, Math.round((Date.now() - prevStageMs) / 3600000))
+        : null;
+      const changed = normalizeStage(l.stage) !== targetStage;
+      const leadPatch: Partial<LeadRow> = { stage: targetStage };
+      if (changed) leadPatch.stageUpdatedAt = nowIso;
+      if (unitId && targetStage !== "Cancelled") {
+        leadPatch.activeUnitId = unitId;
+        leadPatch.unitId = unitId;
+      }
+      await updateLead(l.id, leadPatch);
       if (changed) {
+        const propertyId = p.propertyId ? num(p.propertyId) : null;
+        const checklistJson =
+          typeof p.checklistJson === "string"
+            ? p.checklistJson.slice(0, 4000)
+            : Array.isArray(p.checklist)
+              ? JSON.stringify(p.checklist).slice(0, 4000)
+              : "";
         await createStageChange({
           leadId: l.id,
           fromStage: l.stage,
-          toStage: p.stage,
+          toStage: targetStage,
           reason,
           actorId: user.id,
+          propertyId,
+          unitId,
+          checklistJson,
+          durationHours,
+          note: reason,
+          nextFollowupAt: p.nextFollowupAt
+            ? text(p.nextFollowupAt, 40)
+            : null,
         });
+        const dealTask = await findDealTaskByLeadId(l.id);
+        if (dealTask) {
+          await updateDealTask(dealTask.id, {
+            stage: targetStage,
+            status:
+              targetStage === "Deal closed" || targetStage === "Cancelled"
+                ? "Closed"
+                : dealTask.status,
+            updatedAt: nowIso,
+          });
+        }
       }
       await createActivity({
         leadId: l.id,
@@ -387,16 +487,36 @@ export async function POST(req: NextRequest) {
         memberId: user.id,
         kind: "event",
         body: changed
-          ? `${user.name} moved this lead from ${l.stage} to ${p.stage}. Reason: ${reason}`
+          ? `${user.name} moved this lead from ${l.stage} to ${targetStage}. Reason: ${reason}`
           : `Stage note updated: ${reason}`,
         status: "Recorded",
         externalId: null,
       });
-      if (changed && p.stage === "Deal closed") await closeLeadUnit(l.id, user.id);
-      if (changed && p.nextFollowupAt && p.stage !== "Deal closed" && p.stage !== "Cancelled") {
-        await scheduleLeadFollowup({ leadId: l.id, clientId: l.clientId, dueAt: text(p.nextFollowupAt, 40), note: reason, assigneeId: l.memberId ?? user.id, actorId: user.id });
+      if (
+        changed &&
+        targetStage === "Deal closed" &&
+        (l.activeUnitId || l.unitId || unitId)
+      ) {
+        await closeLeadUnit(l.id, user.id);
       }
-      message = `Lead moved to ${p.stage}`;
+      if (
+        changed &&
+        p.nextFollowupAt &&
+        targetStage !== "Deal closed" &&
+        targetStage !== "Cancelled" &&
+        targetStage !== "On hold"
+      ) {
+        await scheduleLeadFollowup({
+          leadId: l.id,
+          clientId: l.clientId,
+          dueAt: text(p.nextFollowupAt, 40),
+          note: reason,
+          assigneeId: l.memberId ?? user.id,
+          actorId: user.id,
+          stageAtCreation: targetStage,
+        });
+      }
+      message = `Lead moved to ${targetStage}`;
     } else if (action === "lead.requirements") {
       const l = await findLead(p.id);
       await updateLead(l.id, {
@@ -476,13 +596,330 @@ export async function POST(req: NextRequest) {
         deleteVisitsByLeadId(l.id),
         deleteStageChangesByLeadId(l.id),
         deleteDealTasksByLeadId(l.id),
+        deleteFollowUpsByLeadId(l.id),
       ]);
+      const allTasks = await listTasks();
+      for (const t of allTasks) {
+        if (t.relatedType === "lead" && t.relatedId === l.id) {
+          await deleteTask(t.id);
+        }
+      }
       await log(
         "Lead deleted",
         `${l.name} (#${l.id}) and associated activities/visits removed.`,
       );
       id = l.id;
       message = "Lead deleted";
+    } else if (action === "followup.schedule") {
+      const lead = await findLeadById(num(p.leadId));
+      demand(
+        lead &&
+          (admin ||
+            lead.memberId === user.id ||
+            (perms.manageTasks && perms.viewAllClients)),
+        "Lead not available in this workspace view.",
+      );
+      demand(
+        perms.manageTasks || lead.memberId === user.id,
+        "Your role cannot schedule follow-ups for this lead.",
+      );
+      const rawAt = text(p.scheduledAt ?? p.dueAt, 40);
+      const dt = new Date(rawAt);
+      demand(
+        rawAt && Number.isFinite(+dt) && +dt > Date.now() - 60000,
+        "Choose a valid future follow-up date and time.",
+      );
+      const kind = (FOLLOWUP_KINDS as readonly string[]).includes(p.kind)
+        ? (p.kind as string)
+        : "Call";
+      const title = text(p.title, 180) || `${kind} — ${lead.name}`;
+      const rawRemind = Number(p.remindBeforeMins);
+      const remindBeforeMins = [0, 15, 60, 1440].includes(rawRemind)
+        ? rawRemind
+        : 15;
+      const note = text(p.note, 1000);
+      const assigneeId = p.assigneeId
+        ? num(p.assigneeId)
+        : (lead.memberId || user.id);
+      if (p.assigneeId) {
+        const assignee = await findMemberById(assigneeId);
+        demand(assignee && assignee.active, "Choose an active assignee.");
+      }
+      const fu = await createFollowUp({
+        leadId: lead.id,
+        clientId: lead.clientId,
+        assigneeId,
+        kind,
+        title,
+        scheduledAt: dt.toISOString(),
+        remindBeforeMins,
+        status: "Scheduled",
+        snoozedUntil: null,
+        snoozeCount: 0,
+        stageAtCreation: lead.stage,
+        note,
+        outcome: "",
+        completedAt: null,
+        createdById: user.id,
+      });
+      await createActivity({
+        leadId: lead.id,
+        clientId: lead.clientId,
+        memberId: user.id,
+        kind: "event",
+        body: `Follow-up scheduled (${kind}): ${title} for ${dt.toLocaleString("en-US", { timeZone: "UTC" })} UTC.`,
+        status: "Recorded",
+        externalId: null,
+      });
+      id = fu.id;
+      message = "Follow-up scheduled";
+    } else if (action === "followup.complete") {
+      const fu = await findFollowUpById(num(p.id));
+      demand(fu, "Follow-up not found.");
+      const lead = await findLeadById(fu.leadId);
+      demand(
+        lead &&
+          (admin ||
+            lead.memberId === user.id ||
+            (perms.manageTasks && perms.viewAllClients)),
+        "Lead not available in this workspace view.",
+      );
+      demand(
+        perms.manageTasks ||
+          lead.memberId === user.id ||
+          fu.assigneeId === user.id,
+        "Your role cannot complete this follow-up.",
+      );
+      demand(
+        !["Completed", "Cancelled"].includes(fu.status),
+        "Follow-up is already closed.",
+      );
+      const outcome = text(p.outcome, 1000);
+      demand(
+        outcome.length >= 3,
+        "Add a short outcome (at least 3 characters) before completing.",
+      );
+      const nextRaw = text(p.nextScheduledAt ?? p.nextDueAt, 40);
+      let nextDt: Date | null = null;
+      if (nextRaw) {
+        nextDt = new Date(nextRaw);
+        demand(
+          Number.isFinite(+nextDt) && +nextDt > Date.now() - 60000,
+          "Next follow-up must be in the future.",
+        );
+      }
+      const nowIso = new Date().toISOString();
+      const prevTimestamps = new Set(
+        [fu.scheduledAt, fu.snoozedUntil]
+          .filter((v): v is string => !!v)
+          .map((v) => Date.parse(v))
+          .filter(Number.isFinite),
+      );
+      if (prevTimestamps.size > 0) {
+        const openTasks = (await listTasks()).filter(
+          (t) =>
+            t.category === "Follow-up" &&
+            t.relatedType === "lead" &&
+            t.relatedId === fu.leadId &&
+            ["Pending", "In progress"].includes(t.status) &&
+            !!t.dueAt &&
+            Number.isFinite(Date.parse(t.dueAt)) &&
+            prevTimestamps.has(Date.parse(t.dueAt)),
+        );
+        const exactTitleTasks = openTasks.filter(
+          (t) => !fu.title || !t.title || t.title === fu.title,
+        );
+        const matchedTasks = exactTitleTasks.length > 0 ? exactTitleTasks : openTasks;
+        for (const t of matchedTasks) {
+          await updateTask(t.id, { status: "Completed", completedAt: nowIso });
+        }
+      }
+      await updateFollowUp(fu.id, {
+        status: "Completed",
+        outcome,
+        completedAt: nowIso,
+      });
+      if (fu.kind === "Call" || fu.kind === "WhatsApp") {
+        await updateLead(lead.id, { lastContactAt: nowIso });
+      }
+      await createActivity({
+        leadId: lead.id,
+        clientId: lead.clientId,
+        memberId: user.id,
+        kind: fu.kind === "Call" ? "call" : "event",
+        body: `Completed ${fu.kind.toLowerCase()} follow-up "${fu.title}": ${outcome}`,
+        status: "Recorded",
+        externalId: null,
+      });
+      let nextFuId: number | null = null;
+      if (nextDt) {
+        const nextKind = (FOLLOWUP_KINDS as readonly string[]).includes(
+          p.nextKind,
+        )
+          ? (p.nextKind as string)
+          : fu.kind;
+        const nextTitle =
+          text(p.nextTitle, 180) || `${nextKind} — ${lead.name}`;
+        const rawNextRemind = Number(p.nextRemindBeforeMins);
+        const nextRemindBeforeMins = [0, 15, 60, 1440].includes(rawNextRemind)
+          ? rawNextRemind
+          : fu.remindBeforeMins;
+        const nextFu = await createFollowUp({
+          leadId: lead.id,
+          clientId: lead.clientId,
+          assigneeId: fu.assigneeId ?? lead.memberId ?? user.id,
+          kind: nextKind,
+          title: nextTitle,
+          scheduledAt: nextDt.toISOString(),
+          remindBeforeMins: nextRemindBeforeMins,
+          status: "Scheduled",
+          snoozedUntil: null,
+          snoozeCount: 0,
+          stageAtCreation: lead.stage,
+          note: text(p.nextNote, 1000),
+          outcome: "",
+          completedAt: null,
+          createdById: user.id,
+        });
+        nextFuId = nextFu.id;
+      }
+      id = nextFuId ?? fu.id;
+      message = nextDt
+        ? "Follow-up completed and next follow-up scheduled"
+        : "Follow-up completed";
+    } else if (action === "followup.snooze") {
+      const fu = await findFollowUpById(num(p.id));
+      demand(fu, "Follow-up not found.");
+      const lead = await findLeadById(fu.leadId);
+      demand(
+        lead &&
+          (admin ||
+            lead.memberId === user.id ||
+            (perms.manageTasks && perms.viewAllClients)),
+        "Lead not available in this workspace view.",
+      );
+      demand(
+        perms.manageTasks ||
+          lead.memberId === user.id ||
+          fu.assigneeId === user.id,
+        "Your role cannot snooze this follow-up.",
+      );
+      demand(
+        ["Scheduled", "Snoozed", "Missed"].includes(fu.status),
+        "Only open or missed follow-ups can be snoozed.",
+      );
+      const rawUntil = text(p.snoozedUntil ?? p.dueAt ?? p.scheduledAt, 40);
+      const dt = new Date(rawUntil);
+      demand(
+        rawUntil && Number.isFinite(+dt) && +dt > Date.now(),
+        "Choose a future snooze date and time.",
+      );
+      const reason = text(p.reason ?? p.note, 500);
+      const snoozedIso = dt.toISOString();
+      const prevTimestamps = new Set(
+        [fu.scheduledAt, fu.snoozedUntil]
+          .filter((v): v is string => !!v)
+          .map((v) => Date.parse(v))
+          .filter(Number.isFinite),
+      );
+      if (prevTimestamps.size > 0) {
+        const openTasks = (await listTasks()).filter(
+          (t) =>
+            t.category === "Follow-up" &&
+            t.relatedType === "lead" &&
+            t.relatedId === fu.leadId &&
+            ["Pending", "In progress"].includes(t.status) &&
+            !!t.dueAt &&
+            Number.isFinite(Date.parse(t.dueAt)) &&
+            prevTimestamps.has(Date.parse(t.dueAt)),
+        );
+        const exactTitleTasks = openTasks.filter(
+          (t) => !fu.title || !t.title || t.title === fu.title,
+        );
+        const matchedTasks = exactTitleTasks.length > 0 ? exactTitleTasks : openTasks;
+        for (const t of matchedTasks) {
+          await updateTask(t.id, { dueAt: snoozedIso });
+        }
+      }
+      await updateFollowUp(fu.id, {
+        status: "Snoozed",
+        snoozedUntil: snoozedIso,
+        snoozeCount: (fu.snoozeCount || 0) + 1,
+        ...(reason ? { note: reason } : {}),
+      });
+      await createActivity({
+        leadId: lead.id,
+        clientId: lead.clientId,
+        memberId: user.id,
+        kind: "event",
+        body: `Follow-up "${fu.title}" snoozed to ${dt.toLocaleString("en-US", { timeZone: "UTC" })} UTC${reason ? ` (${reason})` : ""}.`,
+        status: "Recorded",
+        externalId: null,
+      });
+      id = fu.id;
+      message = "Follow-up snoozed";
+    } else if (action === "followup.cancel") {
+      const fu = await findFollowUpById(num(p.id));
+      demand(fu, "Follow-up not found.");
+      const lead = await findLeadById(fu.leadId);
+      demand(
+        lead &&
+          (admin ||
+            lead.memberId === user.id ||
+            (perms.manageTasks && perms.viewAllClients)),
+        "Lead not available in this workspace view.",
+      );
+      demand(
+        perms.manageTasks ||
+          lead.memberId === user.id ||
+          fu.assigneeId === user.id,
+        "Your role cannot cancel this follow-up.",
+      );
+      demand(
+        !["Completed", "Cancelled"].includes(fu.status),
+        "Follow-up is already closed.",
+      );
+      const reason = text(p.reason ?? p.outcome, 500);
+      const prevTimestamps = new Set(
+        [fu.scheduledAt, fu.snoozedUntil]
+          .filter((v): v is string => !!v)
+          .map((v) => Date.parse(v))
+          .filter(Number.isFinite),
+      );
+      if (prevTimestamps.size > 0) {
+        const openTasks = (await listTasks()).filter(
+          (t) =>
+            t.category === "Follow-up" &&
+            t.relatedType === "lead" &&
+            t.relatedId === fu.leadId &&
+            ["Pending", "In progress"].includes(t.status) &&
+            !!t.dueAt &&
+            Number.isFinite(Date.parse(t.dueAt)) &&
+            prevTimestamps.has(Date.parse(t.dueAt)),
+        );
+        const exactTitleTasks = openTasks.filter(
+          (t) => !fu.title || !t.title || t.title === fu.title,
+        );
+        const matchedTasks = exactTitleTasks.length > 0 ? exactTitleTasks : openTasks;
+        for (const t of matchedTasks) {
+          await updateTask(t.id, { status: "Cancelled" });
+        }
+      }
+      await updateFollowUp(fu.id, {
+        status: "Cancelled",
+        ...(reason ? { outcome: reason } : {}),
+      });
+      await createActivity({
+        leadId: lead.id,
+        clientId: lead.clientId,
+        memberId: user.id,
+        kind: "event",
+        body: `Follow-up "${fu.title}" cancelled${reason ? `: ${reason}` : ""}.`,
+        status: "Recorded",
+        externalId: null,
+      });
+      id = fu.id;
+      message = "Follow-up cancelled";
     } else if (action === "visit.book") {
       allow("bookVisits", "Book site visits");
       const l = await findLead(p.leadId);
@@ -518,8 +955,32 @@ export async function POST(req: NextRequest) {
         });
       });
       id = visit.id;
-      if (["New", "Contacted", "Interested"].includes(l.stage)) {
-        await updateLead(l.id, { stage: "Site visit" });
+      if (["New", "Contacted", "Interested"].includes(normalizeStage(l.stage))) {
+        const nowIso = new Date().toISOString();
+        const prevStageMs = Date.parse(l.stageUpdatedAt || l.createdAt);
+        const durationHours = Number.isFinite(prevStageMs)
+          ? Math.max(0, Math.round((Date.now() - prevStageMs) / 3600000))
+          : null;
+        await updateLead(l.id, {
+          stage: "Site visit",
+          stageUpdatedAt: nowIso,
+        });
+        await createStageChange({
+          leadId: l.id,
+          fromStage: l.stage,
+          toStage: "Site visit",
+          reason: "Site visit booked",
+          actorId: user.id,
+          propertyId: prop.id,
+          durationHours,
+        });
+        const dealTask = await findDealTaskByLeadId(l.id);
+        if (dealTask) {
+          await updateDealTask(dealTask.id, {
+            stage: "Site visit",
+            updatedAt: nowIso,
+          });
+        }
       }
       await createActivity({
         leadId: l.id,
@@ -935,6 +1396,7 @@ export async function POST(req: NextRequest) {
       for (const l of allLeads) {
         if (l.memberId === target.id) {
           await updateLead(l.id, { memberId: user.id });
+          await syncOpenFollowUpsAssignee(l.id, user.id);
         }
       }
       for (const t of allTasks) {
@@ -1129,6 +1591,7 @@ export async function POST(req: NextRequest) {
         for (const l of allLeads) {
           if (l.clientId === client.id) {
             await updateLead(l.id, { memberId: nextMemberId });
+            await syncOpenFollowUpsAssignee(l.id, nextMemberId);
           }
         }
       }
@@ -1218,8 +1681,9 @@ export async function POST(req: NextRequest) {
       if (ownerId) {
         const allLeads = await listLeads();
         for (const l of allLeads) {
-          if (l.clientId === client.id && l.stage === "New") {
+          if (l.clientId === client.id) {
             await updateLead(l.id, { memberId: ownerId });
+            await syncOpenFollowUpsAssignee(l.id, ownerId);
           }
         }
       }
@@ -1265,12 +1729,9 @@ export async function POST(req: NextRequest) {
       if (ownerId && updatedClientIds.size > 0) {
         const allLeads = await listLeads();
         for (const l of allLeads) {
-          if (
-            l.clientId !== null &&
-            updatedClientIds.has(l.clientId) &&
-            l.stage === "New"
-          ) {
+          if (l.clientId !== null && updatedClientIds.has(l.clientId)) {
             await updateLead(l.id, { memberId: ownerId });
+            await syncOpenFollowUpsAssignee(l.id, ownerId);
           }
         }
       }
@@ -1399,6 +1860,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: SHEET_QUOTA_ERROR_MESSAGE },
         { status: 429 },
+      );
+    }
+    if (error instanceof UnitStoreError) {
+      return NextResponse.json(
+        { error: error.message },
+        { status: error.status },
       );
     }
     return NextResponse.json(

@@ -66,6 +66,7 @@ export async function loadOperations(
   memberId: number,
   p: Permission,
   leadIds: number[] = [],
+  options?: { includeAllRera?: boolean },
 ) {
   const clientIdSet = new Set(clientIds);
   const leadIdSet = new Set(leadIds);
@@ -173,7 +174,7 @@ export async function loadOperations(
     worksheetDeliveries: [...allDeliveries]
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, 120),
-    reraProjects: allRera.slice(0, 200),
+    reraProjects: options?.includeAllRera ? allRera : allRera.slice(0, 200),
     partnerProfiles: allPartners,
     team,
     developers: developerRows,

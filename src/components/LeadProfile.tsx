@@ -4,9 +4,10 @@ import {
   dateLabel,
   matches,
   money,
+  normalizeStage,
   relativeDay,
+  stageLabel,
   timeLabel,
-  stageClass,
 } from "@/lib/model";
 import {
   ArrowRight,
@@ -15,6 +16,7 @@ import {
   Building2,
   CalendarDays,
   Check,
+  ChevronDown,
   FileText,
   History,
   Mail,
@@ -27,12 +29,12 @@ import {
   Sparkles,
   Trash2,
   Wallet,
-  X,
 } from "lucide-react";
 import { useState } from "react";
 import { useCRM } from "./context";
-import LeadTimeline from "./LeadTimeline";
-import { Avatar, Empty, Modal, Select, Source } from "./ui";
+import LeadTimeline, { StageStepper } from "./LeadTimeline";
+import { StageTransitionModal } from "./TimelineModals";
+import { Avatar, Empty, Modal, Source } from "./ui";
 
 export default function LeadProfile({ id }: { id: number }) {
   const { data, closeLead, open, act, busy } = useCRM();
@@ -41,8 +43,6 @@ export default function LeadProfile({ id }: { id: number }) {
     [mode, setMode] = useState("Note"),
     [body, setBody] = useState(""),
     [shift, setShift] = useState<string | null>(null),
-    [shiftReason, setShiftReason] = useState(""),
-    [shiftFollowup, setShiftFollowup] = useState(""),
     [confirmDelete, setConfirmDelete] = useState(false);
   if (!lead) return null;
   const owner = data.members.find((m) => m.id === lead.memberId);
@@ -51,6 +51,8 @@ export default function LeadProfile({ id }: { id: number }) {
   const booked = data.visits.filter(
     (v) => v.leadId === id && v.status === "Scheduled",
   );
+  const changes = data.stageChanges.filter((s) => s.leadId === id);
+  const extra = data.operations.leadExtras[id];
   const save = async () => {
     if (!body.trim()) return;
     const result = await act(
@@ -210,6 +212,14 @@ export default function LeadProfile({ id }: { id: number }) {
             </div>
           )}
         </section>
+        <div className="profile-stepper-strip px-5 pb-3 border-b border-[#e4e8e5]">
+          <StageStepper
+            lead={lead}
+            changes={changes}
+            lostReason={extra?.lostReason}
+            onSelectStage={(stage) => setShift(stage)}
+          />
+        </div>
         <div className="tabs drawer-tabs">
           {["Overview", "Timeline", "Matches", "Activity"].map((t) => (
             <button
@@ -227,12 +237,20 @@ export default function LeadProfile({ id }: { id: number }) {
             <>
               <div className="profile-stage">
                 <span>Pipeline stage</span>
-                <Select
-                  value={lead.stage}
-                  values={STAGES}
-                  label="Lead pipeline stage"
-                  onChange={(stage) => { setShift(stage); setShiftReason(""); }}
-                />
+                <label className="select-wrap">
+                  <select
+                    aria-label="Lead pipeline stage"
+                    value={normalizeStage(lead.stage)}
+                    onChange={(e) => setShift(e.target.value)}
+                  >
+                    {STAGES.map((s) => (
+                      <option key={s} value={s}>
+                        {stageLabel(s)}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown size={13} />
+                </label>
               </div>
               <div className="profile-section-head">
                 <h3>Property requirements</h3>
@@ -354,7 +372,11 @@ export default function LeadProfile({ id }: { id: number }) {
               {composer}
             </>
           ) : tab === "Timeline" ? (
-            <LeadTimeline id={id} />
+            <LeadTimeline
+              id={id}
+              showStepper={false}
+              onSelectStage={(stage) => setShift(stage)}
+            />
           ) : tab === "Matches" ? (
             <>
               <div className="profile-section-head">
@@ -483,32 +505,20 @@ export default function LeadProfile({ id }: { id: number }) {
           )}{" "}
         </div>
       </div>
-    {shift && (
-      <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setShift(null)}>
-        <div className="modal stage-reason-modal" role="dialog" aria-modal="true" aria-label="Stage change reason">
-          <div className="modal-heading">
-            <div><h2>Move to {shift}</h2><p>Record why this lead is changing stage.</p></div>
-            <button className="icon-btn" aria-label="Close dialog" onClick={() => setShift(null)}><X size={19} /></button>
-          </div>
-          <div className="modal-body form-body">
-            <div className="stage-shift-preview">
-              <span className="stage-pill-chip">{lead.stage}</span>
-              <ArrowRight size={16} />
-              <span className={`stage-pill-chip to ${stageClass(shift)}`}>{shift}</span>
-            </div>
-            <label className="field">Why is this lead moving? <em>*</em>
-              <textarea autoFocus rows={3} maxLength={600} value={shiftReason} onChange={(e) => setShiftReason(e.target.value)} placeholder="e.g. Requirements confirmed, visit scheduled" />
-              <small>{600 - shiftReason.length} characters left · minimum 3</small>
-              {shift !== "Cancelled" && shift !== "Deal closed" && <><span>Next follow-up (optional)</span><input type="datetime-local" aria-label="Next follow-up" className="field-input" value={shiftFollowup} onChange={(e) => setShiftFollowup(e.target.value)} /></>}
-            </label>
-          </div>
-          <div className="modal-footer">
-            <button className="btn secondary" onClick={() => setShift(null)}>Cancel</button>
-            <button className="btn primary" disabled={shiftReason.trim().length < 3} onClick={async () => { const r = await act("lead.stage", { id, stage: shift, reason: shiftReason, lostReason: shift === "Cancelled" ? shiftReason : undefined, nextFollowupAt: shiftFollowup ? new Date(shiftFollowup).toISOString() : undefined }); if (r.ok) { setShift(null); setShiftReason(""); setShiftFollowup(""); } }}><ArrowRight size={14} />Move to {shift}</button>
-          </div>
-        </div>
-      </div>
-    )}
+      {shift && (
+        <StageTransitionModal
+          lead={lead}
+          targetStage={shift}
+          properties={data.properties}
+          units={data.operations.units}
+          busy={busy}
+          onClose={() => setShift(null)}
+          onSubmit={async (payload) => {
+            const r = await act("lead.stage", { id, ...payload });
+            if (r.ok) setShift(null);
+          }}
+        />
+      )}
     </Modal>
   );
 }

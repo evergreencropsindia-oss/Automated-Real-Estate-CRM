@@ -10,6 +10,7 @@ import { buildReport } from "@/lib/report-engine";
 import { reportCsv } from "@/lib/report-export";
 import { REPORT_PERIODS, type ReportPeriod } from "@/lib/report-model";
 import { findMemberById } from "@/lib/sheets-store";
+import { loadWorkspaceFromSheets } from "@/lib/sheets-workspace";
 import { loadWorkspace } from "@/lib/workspace";
 import { NextRequest } from "next/server";
 
@@ -33,7 +34,19 @@ export async function GET(req: NextRequest) {
     return Response.json({ error: "Account not found." }, { status: 403 });
   }
 
-  const data = await loadWorkspace(user.id);
+  const format = req.nextUrl.searchParams.get("format");
+  const requested = req.nextUrl.searchParams.get("dataset") || "";
+  const rawType = req.nextUrl.searchParams.get("type") || "clients";
+  const section = req.nextUrl.searchParams.get("section") || "overview";
+  const includeAllRera =
+    requested === "rera" ||
+    requested === "report-rera" ||
+    requested === "report-overview" ||
+    (rawType === "report" && ["rera", "overview"].includes(section));
+
+  const data = includeAllRera
+    ? await loadWorkspaceFromSheets(user.id, { includeAllRera: true })
+    : await loadWorkspace(user.id);
   const perms = data.permissions;
   if (!perms.exportData) {
     return Response.json(
@@ -43,8 +56,7 @@ export async function GET(req: NextRequest) {
   }
 
   // Styled Excel workbook exports for every block and report section.
-  if (req.nextUrl.searchParams.get("format") === "xlsx") {
-    const requested = req.nextUrl.searchParams.get("dataset") || "";
+  if (format === "xlsx") {
     const reportSection = Object.entries(REPORT_SHEET_MAP).find(
       ([, v]) => v === requested,
     )?.[0];
@@ -95,7 +107,6 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const rawType = req.nextUrl.searchParams.get("type") || "clients";
   if (rawType === "report") {
     if (!perms.viewReports) {
       return Response.json(
@@ -103,7 +114,6 @@ export async function GET(req: NextRequest) {
         { status: 403 },
       );
     }
-    const section = req.nextUrl.searchParams.get("section") || "overview";
     const allowed = [
       "overview",
       "sales",

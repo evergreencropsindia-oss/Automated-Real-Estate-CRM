@@ -166,15 +166,21 @@ export function RecordsPage() {
   const { data } = useCRM();
   const docs = useDocs();
   const [party, setParty] = useState("All"), [period, setPeriod] = useState("This year");
-  const now = new Date(data.now);
-  const invs = data.operations.invoices.filter((i) => i.status !== "Cancelled" && i.status !== "Draft");
+  const now = useMemo(() => new Date(data.now), [data.now]);
+  const invs = useMemo(
+    () => data.operations.invoices.filter((i) => i.status !== "Cancelled" && i.status !== "Draft"),
+    [data.operations.invoices],
+  );
   const entries = useMemo(() => {
     const base = [
       ...invs.map((i) => ({ date: i.issueDate, type: "Invoice", ref: i.number, invoiceId: i.id, party: partyName(i, data), kind: i.kind, debit: i.total, credit: 0 })),
       ...data.operations.receipts.map((r) => { const i = data.operations.invoices.find((x) => x.id === r.invoiceId); return { date: r.receivedAt, type: r.tdsAmount ? "Receipt + TDS" : "Receipt", ref: r.number, invoiceId: r.invoiceId, party: i ? partyName(i, data) : "", kind: i?.kind || "Client", debit: 0, credit: r.amount + r.tdsAmount }; }),
     ].filter((e) => (party === "All" || e.kind === party) && withinPeriod(e.date, period, now)).sort((a, b) => a.date.localeCompare(b.date));
-    let bal = 0;
-    return base.map((e) => ({ ...e, balance: (bal += e.debit - e.credit) }));
+    return base.reduce<Array<(typeof base)[number] & { balance: number }>>((acc, e) => {
+      const prev = acc.length ? acc[acc.length - 1].balance : 0;
+      acc.push({ ...e, balance: prev + e.debit - e.credit });
+      return acc;
+    }, []);
   }, [data, party, period, invs, now]);
   const scoped = invs.filter((i) => party === "All" || i.kind === party);
   const ages = aging(scoped, now);
