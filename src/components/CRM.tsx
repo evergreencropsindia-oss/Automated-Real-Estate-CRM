@@ -266,7 +266,8 @@ export default function CRM({ initial }: { initial: Workspace }) {
     data.settings.matching,
   ].filter(Boolean).length;
   const canOpen = (p: Page) =>
-    p === "Quotations" || p === "Invoices" || p === "Receipts" || p === "Finance records" ? data.permissions.manageBilling || data.permissions.viewFinancials
+    p === "Property inventory" ? false
+    : p === "Quotations" || p === "Invoices" || p === "Receipts" || p === "Finance records" ? data.permissions.manageBilling || data.permissions.viewFinancials
     : p === "Unit inventory" ? data.permissions.manageInventory || data.permissions.manageCommission || data.permissions.viewAllClients
     : p === "Pending tasks" ? data.permissions.manageTasks
     : p === "Daily worksheet" ? data.permissions.sendWorksheet || data.permissions.manageTasks
@@ -280,9 +281,9 @@ export default function CRM({ initial }: { initial: Workspace }) {
         : p === "Document vault"
           ? data.permissions.viewVault
           : p === "Access control"
-            ? data.currentMember.role === "Admin" && data.permissions.manageAccess
+            ? (data.currentMember.role === "Master" || data.currentMember.role === "Admin") && data.permissions.manageAccess
             : p === "Users & team"
-              ? data.currentMember.role === "Admin"
+              ? data.currentMember.role === "Master"
               : true;
   const activePage: Page = canOpen(page) ? page : "Dashboard";
   const workspacePages = WORKSPACE_PAGES.filter(canOpen);

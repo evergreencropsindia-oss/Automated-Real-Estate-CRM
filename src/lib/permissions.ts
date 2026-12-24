@@ -27,7 +27,7 @@ export interface Permission {
   manageCommission: boolean;
   deleteFinance: boolean;
 }
-export const ROLES = ["Admin", "Staff", "Channel Partner"] as const;
+export const ROLES = ["Master", "Admin", "Channel Partner"] as const;
 export type Role = (typeof ROLES)[number];
 
 export const PERMISSION_GROUPS: {
@@ -163,8 +163,8 @@ export const PERMISSION_KEYS = PERMISSION_GROUPS.flatMap((g) =>
 );
 
 const DEFAULT_MATRIX: Record<Role, Record<string, boolean>> = {
-  Admin: Object.fromEntries(PERMISSION_KEYS.map((k) => [k, true])),
-  Staff: {
+  Master: Object.fromEntries(PERMISSION_KEYS.map((k) => [k, true])),
+  Admin: {
     viewAllClients: false,
     assignClients: false,
     exportData: true,
@@ -211,14 +211,14 @@ const DEFAULT_MATRIX: Record<Role, Record<string, boolean>> = {
 export function defaultPermission(role: string): Permission {
   const base =
     DEFAULT_MATRIX[
-      (ROLES as readonly string[]).includes(role) ? (role as Role) : "Staff"
+      (ROLES as readonly string[]).includes(role) ? (role as Role) : "Admin"
     ];
   return {
     role,
     ...Object.fromEntries(PERMISSION_KEYS.map((k) => [k, !!base[k]])),
   } as Permission;
 }
-export function adminPermission(role = "Admin"): Permission {
+export function adminPermission(role = "Master"): Permission {
   return {
     role,
     ...Object.fromEntries(PERMISSION_KEYS.map((k) => [k, true])),

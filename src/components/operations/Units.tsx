@@ -28,7 +28,7 @@ export default function UnitsPage() {
   const { data, act, busy } = useCRM();
   const units = data.operations.units;
   const props = data.properties;
-  const [propertyId, setPropertyId] = useState<number>(props[0]?.id ?? 0);
+  const [propertyId, setPropertyId] = useState<number>(0);
   const [view, setView] = useState<"matrix" | "table">("matrix");
   const [activeUnitId, setActiveUnitId] = useState<number | null>(null);
   const [showAdd, setShowAdd] = useState(false);
@@ -36,7 +36,7 @@ export default function UnitsPage() {
 
   const canCommission = data.permissions.manageCommission;
   const mine = useMemo(
-    () => units.filter((u) => u.propertyId === propertyId),
+    () => (propertyId === 0 ? units : units.filter((u) => u.propertyId === propertyId)),
     [units, propertyId],
   );
   const count = (s: UnitView["status"]) =>
@@ -100,6 +100,7 @@ export default function UnitsPage() {
                 value={propertyId}
                 onChange={(e) => setPropertyId(Number(e.target.value))}
               >
+                <option value={0}>All properties ({units.length})</option>
                 {props.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.projectName || p.name}
