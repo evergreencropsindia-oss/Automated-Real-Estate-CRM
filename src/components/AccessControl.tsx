@@ -1,6 +1,6 @@
 "use client";
 import { dateLabel, timeLabel } from "@/lib/model";
-import { PERMISSION_GROUPS, PERMISSION_KEYS, ROLES } from "@/lib/permissions";
+import { PERMISSION_GROUPS, PERMISSION_KEYS, ROLES, roleLabel } from "@/lib/permissions";
 import {
   Check,
   ClipboardList,
@@ -66,7 +66,7 @@ export default function AccessControlPage() {
           <div>
             <b>Least privilege, by default</b>
             <p>
-              Staff and Channel Partners only see their assigned clients. Every
+              Admins and Channel Partners only see their assigned clients. Every
               client, team, and business mutation checks the role matrix on the
               server.
             </p>
@@ -85,7 +85,7 @@ export default function AccessControlPage() {
                 className={`role-dot ${role.replace(" ", "-").toLowerCase()}`}
               />
               <b>{data.members.filter((m) => m.role === role).length}</b>
-              <small>{role}</small>
+              <small>{roleLabel(role)}</small>
             </div>
           ))}
         </div>
@@ -112,7 +112,7 @@ export default function AccessControlPage() {
             <div className="matrix-info">
               <ShieldCheck size={16} />
               <span>
-                <b>Changes apply immediately</b> The Admin role always keeps
+                <b>Changes apply immediately</b> The Master role always keeps
                 full access, and administrators cannot remove their own access
                 route.
               </span>
@@ -124,7 +124,7 @@ export default function AccessControlPage() {
                     <th>Capability</th>
                     {ROLES.map((role) => (
                       <th key={role}>
-                        <span>{role}</span>
+                        <span>{roleLabel(role)}</span>
                         <small>
                           {data.members.filter((m) => m.role === role).length}{" "}
                           member
@@ -230,7 +230,7 @@ export default function AccessControlPage() {
                           }
                         >
                           {ROLES.map((r) => (
-                            <option key={r}>{r}</option>
+                            <option key={r} value={r}>{roleLabel(r)}</option>
                           ))}
                         </select>
                       </td>
@@ -333,7 +333,7 @@ function GroupRows({
                   className={`permission-toggle ${checked ? "on" : ""}`}
                   role="switch"
                   aria-checked={checked}
-                  aria-label={`${item.label} for ${role}`}
+                  aria-label={`${item.label} for ${roleLabel(role)}`}
                   disabled={role === "Admin" || lockAdmin}
                   onClick={() =>
                     setMatrix((prev) => ({

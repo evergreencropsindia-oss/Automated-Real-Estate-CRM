@@ -17,10 +17,14 @@ import { NextRequest } from "next/server";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+/** Stops spreadsheet apps running text from public forms as a formula. */
+const safeCell = (c: string | number | null | undefined) =>
+  typeof c === "string" && /^[=+\-@\t\r]/.test(c) ? `'${c}` : String(c ?? "");
+
 const csv = (rows: (string | number)[][]) =>
   rows
     .map((r) =>
-      r.map((c) => `"${String(c ?? "").replaceAll('"', '""')}"`).join(","),
+      r.map((c) => `"${safeCell(c).replaceAll('"', '""')}"`).join(","),
     )
     .join("\r\n");
 

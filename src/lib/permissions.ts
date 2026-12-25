@@ -27,8 +27,12 @@ export interface Permission {
   manageCommission: boolean;
   deleteFinance: boolean;
 }
-export const ROLES = ["Master", "Admin", "Channel Partner"] as const;
+/** Stored values. They stay stable so existing sheet data keeps working. */
+export const ROLES = ["Admin", "Staff", "Channel Partner"] as const;
 export type Role = (typeof ROLES)[number];
+/** Names shown on screen: the stored "Admin" is the Master, "Staff" is the Admin. */
+export const ROLE_LABEL: Record<string, string> = { Admin: "Master", Staff: "Admin" };
+export const roleLabel = (role: string) => ROLE_LABEL[role] || role;
 
 export const PERMISSION_GROUPS: {
   label: string;
@@ -163,8 +167,8 @@ export const PERMISSION_KEYS = PERMISSION_GROUPS.flatMap((g) =>
 );
 
 const DEFAULT_MATRIX: Record<Role, Record<string, boolean>> = {
-  Master: Object.fromEntries(PERMISSION_KEYS.map((k) => [k, true])),
-  Admin: {
+  Admin: Object.fromEntries(PERMISSION_KEYS.map((k) => [k, true])),
+  Staff: {
     viewAllClients: false,
     assignClients: false,
     exportData: true,
@@ -211,14 +215,14 @@ const DEFAULT_MATRIX: Record<Role, Record<string, boolean>> = {
 export function defaultPermission(role: string): Permission {
   const base =
     DEFAULT_MATRIX[
-      (ROLES as readonly string[]).includes(role) ? (role as Role) : "Admin"
+      (ROLES as readonly string[]).includes(role) ? (role as Role) : "Channel Partner"
     ];
   return {
     role,
     ...Object.fromEntries(PERMISSION_KEYS.map((k) => [k, !!base[k]])),
   } as Permission;
 }
-export function adminPermission(role = "Master"): Permission {
+export function adminPermission(role = "Admin"): Permission {
   return {
     role,
     ...Object.fromEntries(PERMISSION_KEYS.map((k) => [k, true])),

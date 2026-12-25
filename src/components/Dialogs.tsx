@@ -1,4 +1,5 @@
 "use client";
+import { roleLabel } from "@/lib/permissions";
 import { SOURCES, dateLabel, money, timeLabel, type Lead, CATEGORY_TYPES, PROPERTY_CATEGORIES } from "@/lib/model";
 import { ArrowRight, ArrowUpRight, Bath, BedDouble, Building2, CalendarCheck2, CalendarDays, Check, CheckCheck, ChevronDown, Clock3, Copy, Factory, Handshake, Info, Layers3, Link2, ListFilter, LoaderCircle, MapPin, Maximize, MessageCircle, Pencil, Play, Search, Settings2, ShieldCheck, ShoppingBag, Sparkles, Star, Store, Trash2, Upload } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -777,7 +778,7 @@ export default function Dialogs() {
                   .filter((m) => m.active)
                   .map((m) => (
                     <option key={m.id} value={m.id}>
-                      {m.name} · {m.role}
+                      {m.name} · {roleLabel(m.role)}
                     </option>
                   ))}
               </select>
@@ -1213,7 +1214,7 @@ export default function Dialogs() {
         <label className="field">
           Workspace role
           <select name="role" defaultValue="Staff">
-            <option>Staff</option>
+            <option value="Staff">Admin</option>
             <option>Channel Partner</option>
             <option>Admin</option>
           </select>
@@ -1308,7 +1309,7 @@ export default function Dialogs() {
             <Avatar name={m.name} color={m.color} size={60} />
             <h2>{m.name}</h2>
             <p>{m.username || m.email}{m.username && m.email ? ` · ${m.email}` : ""}</p>
-            <span className="role-label">{m.role}</span>
+            <span className="role-label">{roleLabel(m.role)}</span>
           </div>
           <p className="description">
             This team member manages the opportunities assigned to their workspace account.
@@ -1405,7 +1406,7 @@ export default function Dialogs() {
           ],
           [
             "How do role views work?",
-            "The Admin view shows the whole sample workspace. Staff and Channel Partner views show only their assigned opportunities. Use the role selector in the top bar to switch views.",
+            "The Master view shows the whole sample workspace. Admin and Channel Partner views show only their assigned opportunities. Use the role selector in the top bar to switch views.",
           ],
         ].map(([q, a], i) => (
           <details key={q} open={i === 0}>

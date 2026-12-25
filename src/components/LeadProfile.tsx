@@ -181,14 +181,16 @@ export default function LeadProfile({ id }: { id: number }) {
               <CalendarDays size={14} />
               Book visit
             </button>
-            <button
-              className="btn secondary danger-text"
-              disabled={busy}
-              onClick={() => setConfirmDelete(true)}
-            >
-              <Trash2 size={14} />
-              Delete lead
-            </button>
+            {data.currentMember.role === "Admin" && (
+              <button
+                className="btn secondary danger-text"
+                disabled={busy}
+                onClick={() => setConfirmDelete(true)}
+              >
+                <Trash2 size={14} />
+                Delete lead
+              </button>
+            )}
           </div>
           {confirmDelete && (
             <div className="confirm-box">

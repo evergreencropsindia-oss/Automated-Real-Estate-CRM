@@ -1,4 +1,5 @@
 import { capture, graphVersion, receiveReply } from "@/lib/automation";
+import { samePhone } from "@/lib/phone";
 import { listLeads } from "@/lib/sheets-store";
 import { ensureWorkspace } from "@/lib/workspace";
 import { NextRequest } from "next/server";
@@ -138,7 +139,7 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
             for (const msg of change.value.messages || []) {
               if (!msg.text?.body || !/^\d{6,16}$/.test(msg.from)) continue;
               const phone = `+${msg.from}`;
-              let lead = allLeads.find((l) => l.phone === phone);
+              let lead = allLeads.find((l) => samePhone(l.phone, phone));
               if (!lead) {
                 const captured = await capture({
                   name:
@@ -153,7 +154,7 @@ export async function POST(req: NextRequest, ctx: RouteContext) {
                   lead = captured;
                   allLeads.push(captured);
                 } else {
-                  lead = (await listLeads()).find((l) => l.phone === phone);
+                  lead = (await listLeads()).find((l) => samePhone(l.phone, phone));
                 }
               }
               if (lead) {

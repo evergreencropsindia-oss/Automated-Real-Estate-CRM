@@ -66,7 +66,7 @@ export default function SignIn({ ready }: { ready: boolean }) {
                   autoComplete="username"
                   required
                   maxLength={250}
-                  placeholder="Shahid or you@company.com"
+                  placeholder="Username or you@company.com"
                 />
               </label>
               <label className="field">

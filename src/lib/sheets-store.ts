@@ -1,3 +1,4 @@
+import { samePhone } from "./phone";
 import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import {
@@ -1816,78 +1817,57 @@ export async function upsertWorksheetDelivery(
 }
 
 // ============================================================================
-// Bootstrap: Shahid Admin & Default Settings
+// Bootstrap: first administrator & default settings
 // ============================================================================
 
-export function needsShahidRepair(memberRows: Record<string, string>[]): boolean {
-  const match = memberRows.find(
-    (r) =>
-      (r.username || "").trim().toLowerCase() === "shahid" ||
-      (r.email || "").trim().toLowerCase() === "shahid@estateflow.local" ||
-      (r.name || "").trim().toLowerCase() === "shahid",
-  );
-  if (!match) return true;
-  if (!(match.username || "").trim()) return true;
-  if (!/^[a-f0-9]{32}:[a-f0-9]{128}$/i.test(match.password_hash || "")) {
-    return true;
-  }
-  if (match.role !== "Admin") return true;
-  if (!boolVal(match.active, true)) return true;
-  return false;
+/** First administrator, taken from the environment. Nothing is built into the code. */
+function bootstrapAdminConfig() {
+  const username = (process.env.CRM_ADMIN_USERNAME || "").trim();
+  const password = process.env.CRM_ADMIN_PASSWORD || "";
+  if (!/^[a-zA-Z0-9._-]{3,50}$/.test(username) || password.length < 10) return null;
+  return { username, password };
 }
 
-export async function ensureAdminShahid(
+export function needsAdminBootstrap(memberRows: Record<string, string>[]): boolean {
+  return (
+    !!bootstrapAdminConfig() &&
+    !memberRows.some((r) => r.role === "Admin" && boolVal(r.active, true))
+  );
+}
+
+/** Creates the first administrator only when the workspace has no active one. */
+export async function ensureBootstrapAdmin(
   existingRows?: Record<string, string>[],
 ): Promise<void> {
   if (!sheetsConfigured()) return;
-  if (existingRows && !needsShahidRepair(existingRows)) return;
+  if (existingRows && !needsAdminBootstrap(existingRows)) return;
+  const config = bootstrapAdminConfig();
+  if (!config) return;
 
-  await withSheetLock("ensureAdminShahid", async () => {
+  await withSheetLock("ensureBootstrapAdmin", async () => {
     await ensureSheetTabs();
     const rows = await getRows("Members");
-    const match = rows.find(
-      (r) =>
-        (r.username || "").trim().toLowerCase() === "shahid" ||
-        (r.email || "").trim().toLowerCase() === "shahid@estateflow.local" ||
-        (r.name || "").trim().toLowerCase() === "shahid",
-    );
-
-    if (!match) {
-      const id = nextNumericId(rows);
-      const passwordHash = await hashPassword("Shahid@6588");
-      await appendRow("Members", {
-        id,
-        name: "Shahid",
-        username: "Shahid",
-        email: "shahid@estateflow.local",
-        role: "Admin",
-        active: "true",
-        service_areas: "",
-        whatsapp_number: "",
-        password_hash: passwordHash,
-        title: "Workspace administrator",
-        phone: "",
-        color: "sage",
-        monthly_target: "0",
-        worksheet_opt_in: "false",
-        created_at: new Date().toISOString(),
-      });
-      return;
-    }
-
-    const updates: Record<string, unknown> = {};
-    if (!(match.username || "").trim()) updates.username = "Shahid";
-    if (!(match.name || "").trim()) updates.name = "Shahid";
-    if (!(match.email || "").trim()) updates.email = "shahid@estateflow.local";
-    if (match.role !== "Admin") updates.role = "Admin";
-    if (!boolVal(match.active, true)) updates.active = "true";
-    if (!/^[a-f0-9]{32}:[a-f0-9]{128}$/i.test(match.password_hash || "")) {
-      updates.password_hash = await hashPassword("Shahid@6588");
-    }
-
-    if (Object.keys(updates).length > 0 && match.id) {
-      await updateRowById("Members", match.id, updates);
-    }
+    if (!needsAdminBootstrap(rows)) return;
+    const username = config.username.toLowerCase();
+    // Never take over an existing account that happens to share the username.
+    if (rows.some((r) => (r.username || "").trim().toLowerCase() === username)) return;
+    await appendRow("Members", {
+      id: nextNumericId(rows),
+      name: config.username,
+      username: config.username,
+      email: "",
+      role: "Admin",
+      active: "true",
+      service_areas: "",
+      whatsapp_number: "",
+      password_hash: await hashPassword(config.password),
+      title: "Workspace administrator",
+      phone: "",
+      color: "sage",
+      monthly_target: "0",
+      worksheet_opt_in: "false",
+      created_at: new Date().toISOString(),
+    });
   });
 }
 
@@ -2079,7 +2059,7 @@ export async function findClientByPhoneOrEmail(
   if (!normPhone && !normEmail) return null;
   const rows = await listClients();
   if (normPhone) {
-    const byPhone = rows.find((c) => c.phone === normPhone);
+    const byPhone = rows.find((c) => samePhone(c.phone, normPhone));
     if (byPhone) return byPhone;
   }
   if (normEmail) {

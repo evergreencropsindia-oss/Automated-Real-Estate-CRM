@@ -1,4 +1,5 @@
 "use client";
+import { roleLabel } from "@/lib/permissions";
 import { SOURCES } from "@/lib/model";
 import {
   ArrowRight,
@@ -359,13 +360,13 @@ export function Team() {
         {manage && <button className="btn primary" onClick={() => setEditing("new")}><UserRoundPlus size={16} />Add user</button>}
       </Heading>
       <div className="team-summary users-summary">
-        {[["Admin", "Administrators", "mint"], ["Staff", "Staff users", "lilac"], ["Channel Partner", "Channel partners", "apricot"]].map(([r, label, tint]) => (
+        {[["Admin", "Masters", "mint"], ["Staff", "Admins", "lilac"], ["Channel Partner", "Channel partners", "apricot"]].map(([r, label, tint]) => (
           <div className="panel team-summary-card" key={r}><span className={`large-icon ${tint}`}><UsersRound size={20} /></span><span><b>{data.members.filter((m) => m.role === r && m.active).length}</b><small>{label}</small></span></div>
         ))}
         <div className="panel team-summary-card"><span className="large-icon sky"><ShieldCheck size={20} /></span><span><b>{data.members.filter((m) => m.passwordHash === "set").length}</b><small>With sign-in password</small></span></div>
       </div>
       <section className="panel">
-        <div className="table-toolbar"><label className="search-box"><Search size={15} /><input aria-label="Search users" placeholder="Search users..." value={q} onChange={(e) => setQ(e.target.value)} /></label><label className="select-wrap"><select aria-label="Filter role" value={role} onChange={(e) => setRole(e.target.value)}>{["All roles", "Admin", "Staff", "Channel Partner"].map((r) => <option key={r}>{r}</option>)}</select></label></div>
+        <div className="table-toolbar"><label className="search-box"><Search size={15} /><input aria-label="Search users" placeholder="Search users..." value={q} onChange={(e) => setQ(e.target.value)} /></label><label className="select-wrap"><select aria-label="Filter role" value={role} onChange={(e) => setRole(e.target.value)}>{["All roles", "Admin", "Staff", "Channel Partner"].map((r) => <option key={r} value={r}>{r === "All roles" ? r : roleLabel(r)}</option>)}</select></label></div>
         <div className="table-scroll"><table className="data-table"><thead><tr><th>User</th><th>Username</th><th>Role & title</th><th>Phone</th><th>Clients</th><th>Open leads</th><th>Monthly target</th><th>Sign-in</th><th>Status</th>{manage && <th />}</tr></thead><tbody>
           {rows.map((m) => {
             const cannotDelete = m.id === data.currentMember.id || (m.role === "Admin" && m.active && activeAdmins < 2);
@@ -373,7 +374,7 @@ export function Team() {
               <tr key={m.id} className={m.active ? "" : "inactive-row"}>
                 <td><div className="person-cell"><Avatar name={m.name} color={m.color} photo={m.name === "Alex Morgan"} /><span><b>{m.name}{m.id === data.currentMember.id && <span className="soft-badge tiny">You</span>}</b><small>{m.email || m.username}</small></span></div></td>
                 <td className="muted"><code>{m.username || m.email}</code></td>
-                <td><span className="role-label">{m.role}</span><small className="cell-sub">{m.title}</small></td>
+                <td><span className="role-label">{roleLabel(m.role)}</span><small className="cell-sub">{m.title}</small></td>
                 <td className="muted">{m.phone || "—"}</td>
                 <td>{data.clients.filter((c) => c.ownerId === m.id).length}</td>
                 <td>{data.leads.filter((l) => l.memberId === m.id && l.stage !== "Deal closed").length}</td>
@@ -420,7 +421,7 @@ function UserEditor({ id, onClose }: { id?: number; onClose: () => void }) {
               <label className="field">Full name<input name="name" required maxLength={120} defaultValue={m?.name} /></label>
               <label className="field">Username <em>*</em>{m && m.passwordHash === "set" && <small>Used to sign in.</small>}<input name="username" required minLength={3} maxLength={50} pattern="[a-zA-Z0-9._\-]+" title="3–50 characters: letters, numbers, dots, underscores, or hyphens" defaultValue={m?.username || ""} placeholder="e.g. rahul.sharma" /></label>
               <label className="field">Email <small>Optional</small><input name="email" type="email" maxLength={250} defaultValue={m?.email} placeholder="user@company.com" /></label>
-              <label className="field">Role<select name="role" defaultValue={m?.role || "Staff"} disabled={self}>{["Staff", "Channel Partner", ...(data.permissions.manageAccess || m?.role === "Admin" ? ["Admin"] : [])].map((r) => <option key={r}>{r}</option>)}</select></label>
+              <label className="field">Role<select name="role" defaultValue={m?.role || "Staff"} disabled={self}>{["Staff", "Channel Partner", ...(data.permissions.manageAccess || m?.role === "Admin" ? ["Admin"] : [])].map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}</select></label>
               <label className="field">Job title<input name="title" maxLength={80} defaultValue={m?.title || "Property advisor"} /></label>
               <label className="field">Phone<input name="phone" type="tel" maxLength={30} defaultValue={m?.phone} placeholder="+91 98765 43210" /></label>
               <label className="field">Monthly booking target (₹ lakh)<input name="monthlyTarget" type="number" min="0" step="0.01" defaultValue={m?.monthlyTarget ? m.monthlyTarget / 100000 : ""} /></label>
@@ -510,7 +511,7 @@ export function Settings() {
               </label>
               <label className="field">
                 Current role
-                <input readOnly value={data.currentMember.role} />
+                <input readOnly value={roleLabel(data.currentMember.role)} />
               </label>
             </div>
           </div>

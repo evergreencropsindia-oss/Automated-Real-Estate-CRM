@@ -222,12 +222,15 @@ async function run() {
     resetSheetMetadataCache();
     await ensureSheetTabs();
     const legacyWs = await loadWorkspaceFromSheets();
-    const shahid = legacyWs.members.find((m) => m.id === 1)!;
-    assert.equal(shahid.username, "Shahid");
-    assert.equal(shahid.role, "Admin");
-    assert.equal(shahid.active, true);
-    assert.equal(shahid.passwordHash, "set");
-    assert.equal(shahid.personalWhatsapp, "+919999000011");
+    // An existing row is never silently promoted, reactivated or re-passworded.
+    const legacy = legacyWs.members.find((m) => m.id === 1)!;
+    assert.equal(legacy.role, "Staff");
+    assert.equal(legacy.active, false);
+    assert.equal(legacy.passwordHash, "");
+    assert.equal(legacy.personalWhatsapp, "+919999000011");
+    const bootstrapped = legacyWs.members.find((m) => m.username === "Shahid")!;
+    assert.equal(bootstrapped.role, "Admin");
+    assert.equal(bootstrapped.passwordHash, "set");
 
     const c10 = legacyWs.clients.find((c) => c.id === 10)!;
     assert.equal(c10.beds, 3);
@@ -288,7 +291,7 @@ async function run() {
     const loginRes = await sessionPost(
       makeReq("/api/session", {
         method: "POST",
-        body: { username: "Shahid", password: "Shahid@6588" },
+        body: { username: "Shahid", password: "TestOnly#12345" },
       }),
     );
     assert.equal(loginRes.status, 200);
@@ -580,7 +583,7 @@ async function run() {
           makeReq("/api/session", {
             method: "POST",
             headers: { origin: "null" },
-            body: { username: "Shahid", password: "Shahid@6588" },
+            body: { username: "Shahid", password: "TestOnly#12345" },
           }),
         )
       ).status,

@@ -13,7 +13,7 @@ import {
   defaultInvoiceSettings,
   defaultPermissionsMatrix,
   defaultWorkspaceSettings,
-  ensureAdminShahid,
+  ensureBootstrapAdmin,
   ensureDefaultSettings,
   extractBusinessProfile,
   extractIntegrations,
@@ -22,7 +22,7 @@ import {
   extractWorkspaceSettings,
   maskMember,
   needsDefaultSettings,
-  needsShahidRepair,
+  needsAdminBootstrap,
   parseJson,
   parseSettingsMap,
   rowToActivity,
@@ -72,8 +72,8 @@ export async function loadWorkspaceFromSheets(
     : Object.fromEntries(WORKSPACE_TABS.map((t) => [t, []]));
 
   if (configured) {
-    if (needsShahidRepair(raw.Members ?? [])) {
-      await ensureAdminShahid(raw.Members);
+    if (needsAdminBootstrap(raw.Members ?? [])) {
+      await ensureBootstrapAdmin(raw.Members);
       raw.Members = await getRows("Members");
     }
     if (needsDefaultSettings(raw.Settings ?? [], raw.Lenders ?? [])) {
@@ -90,9 +90,9 @@ export async function loadWorkspaceFromSheets(
 
   const fallbackMember = {
     id: 1,
-    name: "Shahid",
-    username: "Shahid",
-    email: "shahid@estateflow.local",
+    name: "Administrator",
+    username: "",
+    email: "",
     role: "Admin",
     color: "sage",
     title: "Workspace administrator",
@@ -347,7 +347,13 @@ export async function loadWorkspaceFromSheets(
     perms.viewAllClients ||
     perms.bookVisits ||
     perms.closeDeals
-      ? (raw.Units ?? []).map((r, i) => rowToUnit(r, i)).map((u) => (perms.manageCommission || perms.viewFinancials ? u : { ...u, commissionAmount: 0, commissionStatus: "" }))
+      ? (raw.Units ?? []).map((r, i) => rowToUnit(r, i)).map((u) => {
+          if (perms.manageCommission || perms.viewFinancials) return u;
+          const safe = { ...u, commissionAmount: 0, commissionStatus: "" };
+          // Another person's buyer and deal value stay private.
+          if (perms.viewAllClients || (u.buyerLeadId !== null && leadIds.has(u.buyerLeadId))) return safe;
+          return { ...safe, buyerLeadId: null, clientId: null, quotationId: null, agreementValue: 0, notes: "" };
+        })
       : [];
   const reraImports = perms.manageRera
     ? (raw.ReraImports ?? [])
@@ -383,13 +389,17 @@ export async function loadWorkspaceFromSheets(
     financeAccess
       ? (raw.Developers ?? [])
           .map((r, i) => rowToDeveloper(r, i))
+          .map((d) =>
+            perms.manageCommission || perms.managePartnerProfile || perms.viewFinancials
+              ? d
+              : { ...d, gstin: "", pan: "", billingEmail: "", address: "", notes: "" },
+          )
           .sort((a, b) => a.id - b.id)
       : [];
 
   const commissionAgreements =
     perms.manageCommission ||
     perms.managePartnerProfile ||
-    perms.viewReports ||
     financeAccess
       ? (raw.CommissionAgreements ?? [])
           .map((r, i) => rowToCommissionAgreement(r, i))

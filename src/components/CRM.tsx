@@ -1,5 +1,6 @@
 "use client";
 import { due, followupAlertState, type Workspace } from "@/lib/model";
+import { roleLabel } from "@/lib/permissions";
 import {
   Activity,
   Bell,
@@ -268,7 +269,7 @@ export default function CRM({ initial }: { initial: Workspace }) {
   const canOpen = (p: Page) =>
     p === "Property inventory" ? false
     : p === "Quotations" || p === "Invoices" || p === "Receipts" || p === "Finance records" ? data.permissions.manageBilling || data.permissions.viewFinancials
-    : p === "Unit inventory" ? data.permissions.manageInventory || data.permissions.manageCommission || data.permissions.viewAllClients
+    : p === "Unit inventory" ? data.permissions.manageInventory || data.permissions.manageCommission || data.permissions.viewAllClients || data.permissions.bookVisits || data.permissions.closeDeals
     : p === "Pending tasks" ? data.permissions.manageTasks
     : p === "Daily worksheet" ? data.permissions.sendWorksheet || data.permissions.manageTasks
     : p === "RERA leads" ? data.permissions.manageRera
@@ -281,9 +282,9 @@ export default function CRM({ initial }: { initial: Workspace }) {
         : p === "Document vault"
           ? data.permissions.viewVault
           : p === "Access control"
-            ? (data.currentMember.role === "Master" || data.currentMember.role === "Admin") && data.permissions.manageAccess
+            ? data.currentMember.role === "Admin" && data.permissions.manageAccess
             : p === "Users & team"
-              ? data.currentMember.role === "Master"
+              ? data.currentMember.role === "Admin"
               : true;
   const activePage: Page = canOpen(page) ? page : "Dashboard";
   const workspacePages = WORKSPACE_PAGES.filter(canOpen);
@@ -331,7 +332,7 @@ export default function CRM({ initial }: { initial: Workspace }) {
     <div className="popover role-pop">
       <div className="pop-label">PRIVATE WORKSPACE</div>
       <p>
-        {user.name} · {user.role}
+        {user.name} · {roleLabel(user.role)}
       </p>
       <button
         onClick={async () => {
@@ -367,7 +368,7 @@ export default function CRM({ initial }: { initial: Workspace }) {
           />
           <span>
             <b>{m.name}</b>
-            <small>{m.role}</small>
+            <small>{roleLabel(m.role)}</small>
           </span>
           {user.id === m.id && <Check size={15} />}
         </button>
@@ -506,7 +507,7 @@ export default function CRM({ initial }: { initial: Workspace }) {
                 <span>
                   <b>{user.name}</b>
                   <small>
-                    {user.role === "Admin" ? "Workspace admin" : user.role}
+                    {roleLabel(user.role)}
                   </small>
                 </span>
                 <ChevronsUpDown size={14} />
@@ -616,7 +617,7 @@ export default function CRM({ initial }: { initial: Workspace }) {
                   onClick={() => setPop(pop === "role" ? "" : "role")}
                 >
                   <ShieldCheck size={15} />
-                  <span>{user.role} view</span>
+                  <span>{roleLabel(user.role)} view</span>
                   <ChevronDown size={12} />
                 </button>
                 {pop === "role" && roleMenu}

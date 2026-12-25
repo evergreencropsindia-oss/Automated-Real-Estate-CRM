@@ -1,4 +1,5 @@
 "use client";
+import { roleLabel } from "@/lib/permissions";
 import { dateLabel, money, relativeDay } from "@/lib/model";
 import {
   ArrowDownToLine,
@@ -250,7 +251,7 @@ export default function ClientsPage() {
                 .filter((m) => m.active)
                 .map((m) => (
                   <option key={m.id} value={m.id}>
-                    {m.name} · {m.role}
+                    {m.name} · {roleLabel(m.role)}
                   </option>
                 ))}
             </select>
@@ -589,14 +590,16 @@ export function ClientProfile({ id }: { id: number }) {
               <Sparkles size={14} />
               Open enquiry
             </button>
-            <button
-              className="btn secondary danger-text"
-              disabled={busy}
-              onClick={() => setConfirmDelete(true)}
-            >
-              <Trash2 size={14} />
-              Delete client
-            </button>
+            {data.currentMember.role === "Admin" && (
+              <button
+                className="btn secondary danger-text"
+                disabled={busy}
+                onClick={() => setConfirmDelete(true)}
+              >
+                <Trash2 size={14} />
+                Delete client
+              </button>
+            )}
           </div>
           {confirmDelete && (
             <div className="confirm-box">

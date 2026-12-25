@@ -31,6 +31,7 @@ import {
   SOURCES,
   STAGES,
 } from "@/lib/model";
+import { samePhone } from "@/lib/phone";
 import {
   adminPermission,
   defaultPermission,
@@ -91,6 +92,7 @@ import {
   listMembersRaw,
   listQuotations,
   listTasks,
+  listUnits,
   listVisits,
   savePermissionRole,
   saveSettings,
@@ -293,6 +295,17 @@ export async function POST(req: NextRequest) {
       );
 
       const memberId = admin && p.memberId ? num(p.memberId) : user.id;
+      const duplicate = (await listLeads()).find(
+        (l) =>
+          !["Deal closed", "Cancelled"].includes(normalizeStage(l.stage)) &&
+          (samePhone(l.phone, phone) || (!!email && l.email.toLowerCase() === email)),
+      );
+      demand(
+        !duplicate,
+        duplicate && (admin || duplicate.memberId === user.id)
+          ? `An open lead for this contact already exists: ${duplicate.name}.`
+          : "An open lead for this contact already exists with another team member. Ask the Master to reassign it.",
+      );
       const lead = await createLead({
         name: text(p.name, 120),
         phone,
@@ -563,6 +576,11 @@ export async function POST(req: NextRequest) {
       if (action === "lead.share") {
         const prop = await findPropertyById(num(p.propertyId));
         demand(prop?.available, "This property is not available.");
+        const projectUnits = (await listUnits()).filter((u) => u.propertyId === prop.id);
+        demand(
+          !projectUnits.length || projectUnits.some((u) => u.status === "Available"),
+          "Every unit in this property is held, booked or sold.",
+        );
         body = `Hi ${l.name.split(" ")[0]}, take a look at ${prop.name}:\n${prop.beds} BHK · ${prop.area.toLocaleString()} sq ft · ${prop.location}, ${prop.city}\nPrice: ${money(prop.price)}\n\nWould you like to arrange a site visit?`;
       }
       demand(body, "Write a message before sending.");
@@ -589,6 +607,7 @@ export async function POST(req: NextRequest) {
           ? "Follow-up draft saved"
           : `Follow-up: ${status.toLowerCase()}`;
     } else if (action === "lead.delete") {
+      demand(admin, "Only the Master can delete leads. Mark the lead as lost instead.");
       const l = await findLead(p.id);
       await deleteLead(l.id);
       await Promise.all([
@@ -667,7 +686,7 @@ export async function POST(req: NextRequest) {
         clientId: lead.clientId,
         memberId: user.id,
         kind: "event",
-        body: `Follow-up scheduled (${kind}): ${title} for ${dt.toLocaleString("en-US", { timeZone: "UTC" })} UTC.`,
+        body: `Follow-up scheduled (${kind}): ${title} for ${dt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST.`,
         status: "Recorded",
         externalId: null,
       });
@@ -852,7 +871,7 @@ export async function POST(req: NextRequest) {
         clientId: lead.clientId,
         memberId: user.id,
         kind: "event",
-        body: `Follow-up "${fu.title}" snoozed to ${dt.toLocaleString("en-US", { timeZone: "UTC" })} UTC${reason ? ` (${reason})` : ""}.`,
+        body: `Follow-up "${fu.title}" snoozed to ${dt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST${reason ? ` (${reason})` : ""}.`,
         status: "Recorded",
         externalId: null,
       });
@@ -987,7 +1006,7 @@ export async function POST(req: NextRequest) {
         clientId: l.clientId,
         memberId: user.id,
         kind: "event",
-        body: `Site visit booked at ${prop.name} for ${date.toLocaleString("en-US", { timeZone: "UTC" })} UTC.`,
+        body: `Site visit booked at ${prop.name} for ${date.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST.`,
         status: "Recorded",
         externalId: null,
       });
@@ -1129,6 +1148,11 @@ export async function POST(req: NextRequest) {
       allow("manageInventory", "Manage inventory");
       const prop = await findPropertyById(num(p.id));
       demand(prop, "Property not found.");
+      demand(
+        !(await listUnits()).some((u) => u.propertyId === prop.id) &&
+          !(await listVisits()).some((v) => v.propertyId === prop.id && v.status === "Scheduled"),
+        "This property still has units or scheduled visits. Remove them first, or untick Available to hide it.",
+      );
       await deleteProperty(prop.id);
       await deletePropertyPhotosByPropertyId(prop.id);
       await log(
@@ -1231,15 +1255,6 @@ export async function POST(req: NextRequest) {
         }
 
         if (editing && target) {
-          if (
-            target.username.toLowerCase() === "shahid" &&
-            normUsername !== "shahid"
-          ) {
-            demand(
-              false,
-              "The primary Shahid administrator username cannot be changed.",
-            );
-          }
           if (
             (target.email && envManagedEmail(target.email)) ||
             (target.username && envManagedEmail(target.username))
@@ -1365,10 +1380,6 @@ export async function POST(req: NextRequest) {
       const target = allMembers.find((m) => m.id === num(p.id));
       demand(target, "User not found.");
       demand(target.id !== user.id, "You cannot delete your own account.");
-      demand(
-        target.username.toLowerCase() !== "shahid",
-        "The primary Shahid administrator account cannot be deleted.",
-      );
       if (target.role === "Admin" && target.active) {
         const activeAdmins = allMembers.filter(
           (m) => m.role === "Admin" && m.active,
@@ -1485,7 +1496,7 @@ export async function POST(req: NextRequest) {
         const allClients = await listClients();
         const duplicate = allClients.find(
           (c) =>
-            (phone && c.phone === phone) ||
+            samePhone(c.phone, phone) ||
             (email && c.email.toLowerCase() === email),
         );
         demand(
@@ -1603,6 +1614,7 @@ export async function POST(req: NextRequest) {
       );
       message = "Master client updated";
     } else if (action === "client.delete") {
+      demand(admin, "Only the Master can delete clients. Set the client to Archived instead.");
       const client = await findClient(p.id);
       const [{ invoices }, { quotations }, allTasks, allDealTasks, allLeads] =
         await Promise.all([

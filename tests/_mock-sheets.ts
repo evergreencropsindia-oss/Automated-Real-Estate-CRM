@@ -84,6 +84,8 @@ export function installMockGoogleSheets(options?: {
   }
 
   delete process.env.DATABASE_URL;
+  process.env.CRM_ADMIN_USERNAME = "Shahid";
+  process.env.CRM_ADMIN_PASSWORD = "TestOnly#12345";
   process.env.GOOGLE_SPREADSHEET_ID = spreadsheetId;
   process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL = serviceEmail;
   process.env.GOOGLE_PRIVATE_KEY = privateKey;

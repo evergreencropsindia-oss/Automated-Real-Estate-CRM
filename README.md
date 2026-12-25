@@ -2,6 +2,13 @@
 
 A full-stack real estate CRM built with Next.js App Router, TypeScript, PostgreSQL, and Drizzle ORM. The interface includes a responsive dashboard, searchable lead inbox, inventory, calendar, sales board, automated reminders, and team management.
 
+## Current setup (read this first)
+
+- **Storage is Google Sheets**, not PostgreSQL. The PostgreSQL and Drizzle instructions below are out of date. Set `GOOGLE_SPREADSHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_PRIVATE_KEY` and `CRM_SESSION_SECRET` (see `.env.example`).
+- **Roles:** the screen shows **Master**, **Admin** and **Channel Partner**. The stored values are `Admin`, `Staff` and `Channel Partner`.
+- **First account:** set `CRM_ADMIN_USERNAME` and `CRM_ADMIN_PASSWORD`. No account or password is built into the code.
+- Only the Master can delete leads and clients. Channel partners cannot hold or book units.
+
 ## Explore the workspace
 
 With no provider credentials configured, the app opens a populated **sample workspace**. Sample contacts never receive external messages, even if a provider is connected later. The Admin, Staff, and Channel Partner selector demonstrates server-scoped dashboards. This selector is disabled in private/live mode.

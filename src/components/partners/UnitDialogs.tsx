@@ -47,10 +47,9 @@ export function UnitActionModal({
   const canManageInventory = data.permissions.manageInventory;
   const canBook =
     data.permissions.manageInventory ||
-    data.permissions.bookVisits ||
     data.permissions.closeDeals;
   const canHold =
-    data.permissions.manageInventory || data.permissions.bookVisits;
+    data.permissions.manageInventory || data.permissions.closeDeals;
   const canSell =
     data.permissions.manageInventory || data.permissions.closeDeals;
   const canVerifyMilestone =

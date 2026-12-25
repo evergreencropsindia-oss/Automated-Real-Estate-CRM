@@ -13,16 +13,7 @@ export async function GET() {
     await ensureSheetTabs();
     await getRows("Settings");
     return Response.json({ ok: true, backend: "google-sheets" });
-  } catch (err) {
-    return Response.json(
-      {
-        ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : "Google Sheets health check failed.",
-      },
-      { status: 503 },
-    );
+  } catch {
+    return Response.json({ ok: false, error: "Google Sheets health check failed." }, { status: 503 });
   }
 }

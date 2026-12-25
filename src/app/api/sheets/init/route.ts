@@ -1,7 +1,7 @@
 import { resolveViewer } from "@/lib/access";
 import { ensureSheetTabs, sheetsConfigured } from "@/lib/sheets-db";
 import {
-  ensureAdminShahid,
+  ensureBootstrapAdmin,
   ensureDefaultSettings,
   findMemberById,
 } from "@/lib/sheets-store";
@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const result = await ensureSheetTabs();
-    await ensureAdminShahid();
+    await ensureBootstrapAdmin();
     await ensureDefaultSettings();
     return NextResponse.json({
       ok: true,

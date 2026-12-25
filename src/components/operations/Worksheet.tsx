@@ -1,4 +1,5 @@
 "use client";
+import { roleLabel } from "@/lib/permissions";
 import { useState } from "react";
 import { ArrowRight, BadgeCheck, BellRing, CalendarDays, Check, ClipboardList, FileSpreadsheet, MessageCircle, Radio, Send, ShieldCheck, UsersRound, Zap } from "lucide-react";
 import { dateLabel, timeLabel } from "@/lib/model";
@@ -33,7 +34,7 @@ export default function WorksheetPage() {
               const tasks = data.operations.tasks.filter((t) => t.assigneeId === m.id);
               return (
                 <tr key={m.id} className="clickable" onClick={() => setSelected(selected === -999 - m.id ? null : -999 - m.id)}>
-                  <td><div className="person-cell"><Avatar name={m.name} color={m.color} photo={m.name === "Alex Morgan"} size={27} /><span><b>{m.name}</b><small>{m.role}</small></span></div></td>
+                  <td><div className="person-cell"><Avatar name={m.name} color={m.color} photo={m.name === "Alex Morgan"} size={27} /><span><b>{m.name}</b><small>{roleLabel(m.role)}</small></span></div></td>
                   <td className="num">{tasks.filter((t) => t.status === "Pending" || t.status === "In progress").length}</td>
                   <td className="num">{tasks.filter((t) => t.status !== "Completed" && t.status !== "Cancelled" && t.dueAt && Date.parse(t.dueAt) < Date.now()).length}</td>
                   <td className="num">{data.visits.filter((v) => v.status === "Scheduled" && v.scheduledAt.slice(0, 10) === today && own.some((l) => l.id === v.leadId)).length}</td>

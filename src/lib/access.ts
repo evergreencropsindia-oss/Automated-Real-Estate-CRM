@@ -8,7 +8,7 @@ import {
 } from "./sheets-db";
 import {
   createMember,
-  ensureAdminShahid,
+  ensureBootstrapAdmin,
   ensureDefaultSettings,
   findMemberByLogin,
   hashPassword as storeHashPassword,
@@ -176,7 +176,7 @@ export async function authenticate(
   const normalized = identifier.trim().toLowerCase();
   if (!normalized) return null;
 
-  await ensureAdminShahid();
+  await ensureBootstrapAdmin();
   await ensureDefaultSettings();
 
   const account = accounts().find(

@@ -213,7 +213,7 @@ export async function POST(req: NextRequest) {
         });
       } else if (action === "unit.hold") {
         requireCondition(
-          ctx.p.manageInventory || ctx.p.bookVisits,
+          ctx.p.manageInventory || ctx.p.closeDeals,
           "Your role cannot place or release unit holds.",
           403,
         );
@@ -248,7 +248,7 @@ export async function POST(req: NextRequest) {
             : `Hold removed from unit ${unit.unitNo}`;
       } else if (action === "unit.book") {
         requireCondition(
-          ctx.p.manageInventory || ctx.p.bookVisits || ctx.p.closeDeals,
+          ctx.p.manageInventory || ctx.p.closeDeals,
           "Your role cannot book units.",
           403,
         );
@@ -261,8 +261,7 @@ export async function POST(req: NextRequest) {
           "That buyer lead is outside your scope.",
           403,
         );
-        const clientId =
-          optionalPositiveInt(p.clientId, "Client") ?? lead.clientId;
+        const clientId = lead.clientId;
         const quotationId = optionalPositiveInt(p.quotationId, "Quotation");
         const agreementValue = optionalAmount(
           p.agreementValue,

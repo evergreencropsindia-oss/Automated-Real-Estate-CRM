@@ -157,7 +157,7 @@ async function run() {
     console.log("PASS: login-only enforcement (401 unauth, no signup/forgot/invite/OAuth/2FA)");
 
     // -----------------------------------------------------------------------
-    // 4. Shahid / Shahid@6588 Admin authentication & session cookie
+    // 4. Shahid / TestOnly#12345 Admin authentication & session cookie
     // -----------------------------------------------------------------------
     const badLogin = await sessionPost(
       makeReq("/api/session", {
@@ -170,7 +170,7 @@ async function run() {
     const loginRes = await sessionPost(
       makeReq("/api/session", {
         method: "POST",
-        body: { username: "Shahid", password: "Shahid@6588" },
+        body: { username: "Shahid", password: "TestOnly#12345" },
       }),
     );
     assert.equal(loginRes.status, 200);
@@ -197,7 +197,7 @@ async function run() {
       { id: 1 },
     );
     assert.equal(switchRes.status, 403);
-    console.log("PASS: Shahid / Shahid@6588 login, Admin session, masked passwordHash, and view.switch 403");
+    console.log("PASS: Shahid / TestOnly#12345 login, Admin session, masked passwordHash, and view.switch 403");
 
     // -----------------------------------------------------------------------
     // 5. client.add with DATABASE_URL unset (no "DATABASE_URL is required")

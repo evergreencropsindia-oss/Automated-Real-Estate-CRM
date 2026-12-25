@@ -5,7 +5,7 @@ import {
   sheetsConfigured,
 } from "./sheets-db";
 import {
-  ensureAdminShahid,
+  ensureBootstrapAdmin,
   ensureDefaultSettings,
   listLeads,
   listMembersRaw,
@@ -33,7 +33,7 @@ export async function ensureWorkspace(): Promise<void> {
   workspaceEnsureInFlight = (async () => {
     await ensureSheetTabs();
     const postTabsKey = currentBootstrapKey();
-    await Promise.all([ensureAdminShahid(), ensureDefaultSettings()]);
+    await Promise.all([ensureBootstrapAdmin(), ensureDefaultSettings()]);
     if (currentBootstrapKey() === postTabsKey) {
       workspaceBootstrapped = true;
       bootstrappedKey = postTabsKey;
