@@ -2,8 +2,7 @@ import type { NextRequest } from "next/server";
 import { resolveViewer } from "./access";
 import { EMPLOYMENTS, PROPERTY_TYPES, PURPOSES } from "./loan-model";
 import {
-  adminPermission,
-  defaultPermission,
+  effectiveRolePermission,
   type Permission,
 } from "./permissions";
 import {
@@ -162,11 +161,10 @@ export async function financeContext(req: NextRequest) {
   const user = await findMemberById(viewer);
   requireCondition(user && user.active, "This account is not active.", 403);
   const matrix = user.role === "Admin" ? [] : await getPermissionsMatrix();
-  const p =
-    user.role === "Admin"
-      ? adminPermission()
-      : matrix.find((r) => r.role === user.role) ||
-        defaultPermission(user.role);
+  const p = effectiveRolePermission(
+    user.role,
+    matrix.find((r) => r.role === user.role),
+  );
   const allow = (key: keyof Permission) =>
     requireCondition(
       p[key] === true,

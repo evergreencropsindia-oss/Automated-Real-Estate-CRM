@@ -4,12 +4,15 @@ import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   Building2,
+  Check,
   CheckCircle2,
   Clock,
   FileSpreadsheet,
+  Heart,
   KeyRound,
   Layers3,
   Lock,
+  MessageCircle,
   PauseCircle,
   Plus,
   RotateCcw,
@@ -19,9 +22,21 @@ import {
 } from "lucide-react";
 import { useCRM } from "../context";
 import { Modal } from "../ui";
-import { dateLabel, money } from "@/lib/model";
+import {
+  CATEGORY_TYPES,
+  dateLabel,
+  money,
+  PROPERTY_CATEGORIES,
+  type PaymentMilestone,
+} from "@/lib/model";
 import { UNIT_COLLECTION_MILESTONES } from "@/lib/operations-model";
 import { inr } from "@/lib/finance-model";
+import {
+  computeUnitListPrice,
+  DEFAULT_AMENITY_OPTIONS,
+  DEFAULT_PAYMENT_MILESTONES,
+  UNIT_FACING_OPTIONS,
+} from "@/lib/unit-wizard";
 import type { UnitView } from "@/lib/units-model";
 
 export function effectiveUnitPrice(u: Pick<UnitView, "listPrice" | "basePrice" | "floorRise" | "plcAmount" | "otherCharges">) {
@@ -44,21 +59,39 @@ export function UnitActionModal({
   onClose: () => void;
 }) {
   const { data, act, busy } = useCRM();
-  const canManageInventory = data.permissions.manageInventory;
+  const isChannelPartner = data.currentMember.role === "Channel Partner";
+  const canManageInventory =
+    !isChannelPartner && data.permissions.manageInventory;
   const canBook =
-    data.permissions.manageInventory ||
-    data.permissions.closeDeals;
+    !isChannelPartner &&
+    (data.permissions.manageInventory || data.permissions.closeDeals);
   const canHold =
-    data.permissions.manageInventory || data.permissions.closeDeals;
+    !isChannelPartner &&
+    (data.permissions.manageInventory || data.permissions.closeDeals);
   const canSell =
-    data.permissions.manageInventory || data.permissions.closeDeals;
+    !isChannelPartner &&
+    (data.permissions.manageInventory || data.permissions.closeDeals);
   const canVerifyMilestone =
-    data.permissions.manageCommission ||
-    (data.permissions.manageBilling && data.permissions.viewFinancials);
+    !isChannelPartner &&
+    (data.permissions.manageCommission ||
+      (data.permissions.manageBilling && data.permissions.viewFinancials));
+  const canMarkInterest =
+    data.permissions.manageInventory ||
+    data.permissions.closeDeals ||
+    data.permissions.bookVisits ||
+    data.permissions.viewAllClients;
 
   const prop = data.properties.find((p) => p.id === unit.propertyId);
+  const developer = (unit.developerId ?? prop?.developerId)
+    ? data.operations.developers.find(
+        (d) => d.id === (unit.developerId ?? prop?.developerId),
+      )
+    : undefined;
   const buyerLead = unit.buyerLeadId
     ? data.leads.find((l) => l.id === unit.buyerLeadId)
+    : undefined;
+  const buyerClient = unit.clientId
+    ? data.clients.find((c) => c.id === unit.clientId)
     : undefined;
   const linkedQuotation = unit.quotationId
     ? data.operations.quotations.find((q) => q.id === unit.quotationId)
@@ -82,15 +115,15 @@ export function UnitActionModal({
 
   const defaultMode =
     unit.status === "Available" || unit.status === "On hold"
-      ? canBook
-        ? "book"
-        : "pricing"
+      ? "overview"
       : "overview";
   const [mode, setMode] = useState<
     "overview" | "book" | "hold" | "pricing" | "sell" | "release" | "milestone"
   >(defaultMode);
 
   const [leadId, setLeadId] = useState("");
+  const [interestBuyerKey, setInterestBuyerKey] = useState("");
+  const [interestNote, setInterestNote] = useState("");
   const [agreementValue, setAgreementValue] = useState(
     String(unit.agreementValue || effectiveUnitPrice(unit) || ""),
   );
@@ -102,10 +135,28 @@ export function UnitActionModal({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState("");
 
+  const resolvedCategory = unit.category || prop?.category || "Residential";
+  const resolvedType =
+    unit.type ||
+    prop?.type ||
+    (CATEGORY_TYPES[resolvedCategory] ?? ["Apartment"])[0];
+  const resolvedAmenities =
+    unit.amenities && unit.amenities.length > 0
+      ? unit.amenities
+      : prop?.amenities ?? [];
+  const resolvedMilestones: PaymentMilestone[] =
+    unit.paymentMilestones && unit.paymentMilestones.length > 0
+      ? unit.paymentMilestones
+      : prop?.paymentMilestones ?? [];
+  const resolvedDescription =
+    unit.description || unit.notes || prop?.description || "";
+
   const [pricing, setPricing] = useState({
     unitNo: unit.unitNo,
     tower: unit.tower,
     floor: unit.floor,
+    category: resolvedCategory,
+    type: resolvedType,
     config: unit.config,
     facing: unit.facing,
     carpetSqft: unit.carpetSqft ? String(unit.carpetSqft) : "",
@@ -115,6 +166,9 @@ export function UnitActionModal({
     plcAmount: unit.plcAmount ? String(unit.plcAmount) : "",
     otherCharges: unit.otherCharges ? String(unit.otherCharges) : "",
     listPrice: unit.listPrice ? String(unit.listPrice) : "",
+    description: unit.description || "",
+    amenities: resolvedAmenities,
+    paymentMilestones: resolvedMilestones.map((m) => ({ ...m })),
     notes: unit.notes || "",
   });
 
@@ -125,6 +179,42 @@ export function UnitActionModal({
     (Number(pricing.otherCharges) || 0);
 
   const effective = effectiveUnitPrice(unit);
+  const priceBase = unit.agreementValue || effective;
+  const carpetRate =
+    priceBase > 0 && unit.carpetSqft > 0
+      ? Math.round(priceBase / unit.carpetSqft)
+      : 0;
+  const builtupRate =
+    priceBase > 0 && unit.superBuiltupArea > 0
+      ? Math.round(priceBase / unit.superBuiltupArea)
+      : 0;
+
+  const interestedCount = unit.interestedCount ?? 0;
+  const interestedBuyers = unit.interestedBuyers ?? [];
+  const hiddenInterestCount = Math.max(
+    0,
+    interestedCount - interestedBuyers.length,
+  );
+
+  const interestOptions = useMemo(() => {
+    const opts: Array<{ key: string; label: string; clientId?: number; leadId?: number }> = [];
+    for (const c of data.clients) {
+      opts.push({
+        key: `c:${c.id}`,
+        label: `${c.name}${c.phone ? ` · ${c.phone}` : ""} (Client)`,
+        clientId: c.id,
+      });
+    }
+    for (const l of openLeads) {
+      if (l.clientId && data.clients.some((c) => c.id === l.clientId)) continue;
+      opts.push({
+        key: `l:${l.id}`,
+        label: `${l.name}${l.phone ? ` · ${l.phone}` : ""} (Lead)`,
+        leadId: l.id,
+      });
+    }
+    return opts;
+  }, [data.clients, openLeads]);
 
   async function runAction(
     action: string,
@@ -146,7 +236,7 @@ export function UnitActionModal({
   return (
     <Modal
       title={`Unit ${unit.unitNo}${unit.tower ? ` · Tower ${unit.tower}` : ""}`}
-      subtitle={`${prop?.projectName || prop?.name || unit.projectName || "Project"}${unit.floor ? ` · Floor ${unit.floor}` : ""}${unit.config ? ` · ${unit.config}` : ""}`}
+      subtitle={`${prop?.projectName || prop?.name || unit.projectName || "Project"}${unit.floor ? ` · Floor ${unit.floor}` : ""} · ${resolvedCategory} · ${resolvedType}${unit.config ? ` · ${unit.config}` : ""}`}
       onClose={onClose}
       wide
     >
@@ -154,7 +244,7 @@ export function UnitActionModal({
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(135px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(125px, 1fr))",
             gap: 10,
             padding: 12,
             borderRadius: 9,
@@ -165,24 +255,27 @@ export function UnitActionModal({
         >
           <div>
             <small style={{ display: "block", fontSize: 9, color: "#8a9981" }}>
-              Status
+              Primary Status
             </small>
-            <span
-              className={`finance-status ${unitStatusTone(unit.status)}`}
-              style={{ marginTop: 3 }}
-            >
-              <i />
-              {unit.status}
-            </span>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 3 }}>
+              <span className={`finance-status ${unitStatusTone(unit.status)}`}>
+                <i />
+                {unit.status}
+              </span>
+              {interestedCount > 0 && (
+                <span className="unit-interest-badge">
+                  <Heart size={10} />
+                  Interested ({interestedCount})
+                </span>
+              )}
+            </div>
           </div>
           <div>
             <small style={{ display: "block", fontSize: 9, color: "#8a9981" }}>
               {unit.agreementValue ? "Agreement value" : "List price"}
             </small>
             <b style={{ fontSize: 13, color: "#4b7244" }}>
-              {unit.agreementValue || effective
-                ? inr(unit.agreementValue || effective)
-                : "Not priced"}
+              {priceBase ? inr(priceBase) : "Not priced"}
             </b>
           </div>
           <div>
@@ -191,6 +284,7 @@ export function UnitActionModal({
             </small>
             <b style={{ fontSize: 11.5, color: "#5d7653" }}>
               {unit.carpetSqft ? `${unit.carpetSqft} sq ft` : "—"}
+              {unit.superBuiltupArea ? ` / ${unit.superBuiltupArea} BU` : ""}
               {unit.facing ? ` · ${unit.facing}` : ""}
             </b>
           </div>
@@ -216,6 +310,16 @@ export function UnitActionModal({
         {(unit.status === "Available" || unit.status === "On hold") && (
           <>
             <div className="editor-tabs" style={{ marginBottom: 14 }}>
+              <button
+                type="button"
+                className={mode === "overview" ? "active" : ""}
+                onClick={() => {
+                  setError("");
+                  setMode("overview");
+                }}
+              >
+                Sales Overview
+              </button>
               {canBook && (
                 <button
                   type="button"
@@ -249,10 +353,366 @@ export function UnitActionModal({
                     setMode("pricing");
                   }}
                 >
-                  Edit Unit Pricing
+                  Edit Unit &amp; Pricing
                 </button>
               )}
             </div>
+
+            {mode === "overview" && (
+              <div>
+                <div className="unit-sales-grid">
+                  <div className="unit-sales-card">
+                    <h4>Pricing Breakdown</h4>
+                    <div className="unit-kv-list">
+                      <div>
+                        <span>Base price</span>
+                        <b>{unit.basePrice ? inr(unit.basePrice) : "—"}</b>
+                      </div>
+                      <div>
+                        <span>Floor rise</span>
+                        <b>{unit.floorRise ? inr(unit.floorRise) : "—"}</b>
+                      </div>
+                      <div>
+                        <span>PLC charges</span>
+                        <b>{unit.plcAmount ? inr(unit.plcAmount) : "—"}</b>
+                      </div>
+                      <div>
+                        <span>Other charges</span>
+                        <b>{unit.otherCharges ? inr(unit.otherCharges) : "—"}</b>
+                      </div>
+                      <div>
+                        <span>List price</span>
+                        <b>{effective ? inr(effective) : "—"}</b>
+                      </div>
+                      {unit.agreementValue > 0 && (
+                        <div>
+                          <span>Agreement value</span>
+                          <b>{inr(unit.agreementValue)}</b>
+                        </div>
+                      )}
+                      <div>
+                        <span>Rate / sq ft (Carpet)</span>
+                        <b>{carpetRate ? `${inr(carpetRate)}/sf` : "—"}</b>
+                      </div>
+                      <div>
+                        <span>Rate / sq ft (Built-up)</span>
+                        <b>{builtupRate ? `${inr(builtupRate)}/sf` : "—"}</b>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="unit-sales-card">
+                    <h4>Area, Orientation &amp; RERA</h4>
+                    <div className="unit-kv-list">
+                      <div>
+                        <span>Category / Type</span>
+                        <b>
+                          {resolvedCategory} · {resolvedType}
+                        </b>
+                      </div>
+                      <div>
+                        <span>Configuration</span>
+                        <b>{unit.config || "—"}</b>
+                      </div>
+                      <div>
+                        <span>Carpet area</span>
+                        <b>
+                          {unit.carpetSqft ? `${unit.carpetSqft} sq ft` : "—"}
+                        </b>
+                      </div>
+                      <div>
+                        <span>Super built-up area</span>
+                        <b>
+                          {unit.superBuiltupArea
+                            ? `${unit.superBuiltupArea} sq ft`
+                            : "—"}
+                        </b>
+                      </div>
+                      <div>
+                        <span>Facing</span>
+                        <b>{unit.facing || "—"}</b>
+                      </div>
+                      <div>
+                        <span>Project</span>
+                        <b>
+                          {prop?.projectName || prop?.name || unit.projectName || "—"}
+                        </b>
+                      </div>
+                      <div>
+                        <span>Location &amp; City</span>
+                        <b>
+                          {[prop?.location, prop?.city].filter(Boolean).join(", ") || "—"}
+                        </b>
+                      </div>
+                      <div>
+                        <span>RERA No.</span>
+                        <b>{unit.reraNumber || prop?.reraNumber || "—"}</b>
+                      </div>
+                      <div>
+                        <span>Possession</span>
+                        <b>{prop?.possession || "—"}</b>
+                      </div>
+                      <div>
+                        <span>Developer partner</span>
+                        <b>{developer?.name || "—"}</b>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {(buyerLead || buyerClient || unit.holdExpiresAt) && (
+                  <div className="unit-sales-card" style={{ marginBottom: 12 }}>
+                    <h4>Buyer &amp; Hold / Booking Details</h4>
+                    <div className="unit-kv-list">
+                      {(buyerLead || buyerClient) && (
+                        <div>
+                          <span>Buyer</span>
+                          <b>
+                            {buyerLead?.name || buyerClient?.name}
+                            {(buyerLead?.phone || buyerClient?.phone)
+                              ? ` · ${buyerLead?.phone || buyerClient?.phone}`
+                              : ""}
+                          </b>
+                        </div>
+                      )}
+                      {unit.holdExpiresAt && (
+                        <div>
+                          <span>Hold expires</span>
+                          <b>{dateLabel(unit.holdExpiresAt)}</b>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="unit-sales-card" style={{ marginBottom: 12 }}>
+                  <h4>
+                    <span>Interested Buyers</span>
+                    <span className="unit-interest-badge">
+                      <Heart size={10} />
+                      Interested ({interestedCount})
+                    </span>
+                  </h4>
+                  {hiddenInterestCount > 0 && (
+                    <p className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
+                      {interestedBuyers.length} visible to you ·{" "}
+                      {hiddenInterestCount} with another advisor
+                    </p>
+                  )}
+                  {interestedBuyers.length > 0 ? (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                        marginBottom: 8,
+                      }}
+                    >
+                      {interestedBuyers.map((ib) => (
+                        <div
+                          key={ib.id}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            padding: "6px 9px",
+                            borderRadius: 7,
+                            background: "#fafcf7",
+                            border: "1px solid #e6eee0",
+                            fontSize: 11.5,
+                          }}
+                        >
+                          <span>
+                            <b>{ib.buyerName || "Buyer"}</b>
+                            {ib.buyerPhone && (
+                              <small className="muted"> · {ib.buyerPhone}</small>
+                            )}
+                            {ib.note && (
+                              <small className="muted"> — {ib.note}</small>
+                            )}
+                          </span>
+                          {canMarkInterest && (
+                            <button
+                              type="button"
+                              className="text-action danger-text"
+                              disabled={busy}
+                              onClick={() =>
+                                runAction("unit.interest.remove", {
+                                  unitId: unit.id,
+                                  interestId: ib.id,
+                                }, false)
+                              }
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="muted" style={{ fontSize: 11, marginBottom: 8 }}>
+                      {interestedCount === 0
+                        ? "No buyers marked Interested on this unit yet."
+                        : "Interested buyers are managed by another advisor."}
+                    </p>
+                  )}
+                  {canMarkInterest && interestOptions.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 8,
+                        alignItems: "center",
+                      }}
+                    >
+                      <select
+                        aria-label="Select buyer to mark interested"
+                        style={{
+                          flex: "1 1 180px",
+                          minHeight: 32,
+                          borderRadius: 7,
+                          border: "1px solid #dbe2db",
+                          padding: "5px 8px",
+                          fontSize: 11.5,
+                        }}
+                        value={interestBuyerKey}
+                        onChange={(e) => setInterestBuyerKey(e.target.value)}
+                      >
+                        <option value="">Select buyer client / lead…</option>
+                        {interestOptions.map((o) => (
+                          <option key={o.key} value={o.key}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        placeholder="Note (optional)"
+                        maxLength={200}
+                        style={{
+                          flex: "1 1 140px",
+                          minHeight: 32,
+                          borderRadius: 7,
+                          border: "1px solid #dbe2db",
+                          padding: "5px 8px",
+                          fontSize: 11.5,
+                        }}
+                        value={interestNote}
+                        onChange={(e) => setInterestNote(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn secondary mini-btn"
+                        disabled={busy || !interestBuyerKey}
+                        onClick={() => {
+                          const picked = interestOptions.find(
+                            (o) => o.key === interestBuyerKey,
+                          );
+                          if (!picked) return;
+                          void runAction(
+                            "unit.interest.set",
+                            {
+                              unitId: unit.id,
+                              clientId: picked.clientId ?? null,
+                              leadId: picked.leadId ?? null,
+                              note: interestNote.trim(),
+                            },
+                            false,
+                          ).then(() => setInterestNote(""));
+                        }}
+                      >
+                        <Heart size={12} />
+                        Mark Interested
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {resolvedMilestones.length > 0 && (
+                  <div className="unit-sales-card" style={{ marginBottom: 12 }}>
+                    <h4>
+                      <span>Payment Milestones</span>
+                      <small className="muted">
+                        Verified: {unit.collectionMilestone || "None"}
+                      </small>
+                    </h4>
+                    <table className="wizard-step4-table">
+                      <thead>
+                        <tr>
+                          <th>Milestone</th>
+                          <th>%</th>
+                          <th>Amount</th>
+                          <th>Due Stage</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {resolvedMilestones.map((m, idx) => (
+                          <tr key={idx}>
+                            <td>
+                              <b>{m.label}</b>
+                            </td>
+                            <td>{m.percentage}%</td>
+                            <td>
+                              {priceBase > 0
+                                ? inr(Math.round((priceBase * m.percentage) / 100))
+                                : "—"}
+                            </td>
+                            <td>{m.dueStage || "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {(resolvedAmenities.length > 0 || resolvedDescription) && (
+                  <div className="unit-sales-card" style={{ marginBottom: 12 }}>
+                    <h4>Amenities &amp; Description</h4>
+                    {resolvedAmenities.length > 0 && (
+                      <div className="wizard-amenity-chips" style={{ marginBottom: 8 }}>
+                        {resolvedAmenities.map((am) => (
+                          <span key={am} className="wizard-chip-btn selected">
+                            {am}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {resolvedDescription && (
+                      <p className="muted" style={{ fontSize: 11.5, lineHeight: 1.5 }}>
+                        {resolvedDescription}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="modal-footer" style={{ padding: "10px 0 0" }}>
+                  {buyerLead && (
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction(
+                          "lead.share",
+                          { id: buyerLead.id, propertyId: unit.propertyId },
+                          false,
+                        )
+                      }
+                    >
+                      <MessageCircle size={14} />
+                      Share via WhatsApp
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn secondary"
+                    onClick={onClose}
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            )}
 
             {mode === "book" && canBook && (
               <form
@@ -393,6 +853,8 @@ export function UnitActionModal({
                     unitNo: pricing.unitNo,
                     tower: pricing.tower,
                     floor: pricing.floor,
+                    category: pricing.category,
+                    type: pricing.type,
                     config: pricing.config,
                     facing: pricing.facing,
                     carpetSqft: pricing.carpetSqft ? Number(pricing.carpetSqft) : 0,
@@ -406,6 +868,9 @@ export function UnitActionModal({
                       ? Number(pricing.otherCharges)
                       : 0,
                     listPrice: computedList,
+                    description: pricing.description,
+                    amenities: pricing.amenities,
+                    paymentMilestones: pricing.paymentMilestones,
                     notes: pricing.notes,
                   });
                 }}
@@ -441,6 +906,43 @@ export function UnitActionModal({
                         setPricing({ ...pricing, floor: e.target.value })
                       }
                     />
+                  </label>
+                  <label className="field">
+                    Category
+                    <select
+                      value={pricing.category}
+                      onChange={(e) => {
+                        const nextCat = e.target.value;
+                        setPricing({
+                          ...pricing,
+                          category: nextCat,
+                          type: (CATEGORY_TYPES[nextCat] ?? ["Apartment"])[0],
+                        });
+                      }}
+                    >
+                      {PROPERTY_CATEGORIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    Type
+                    <select
+                      value={pricing.type}
+                      onChange={(e) =>
+                        setPricing({ ...pricing, type: e.target.value })
+                      }
+                    >
+                      {(CATEGORY_TYPES[pricing.category] ?? ["Apartment"]).map(
+                        (t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ),
+                      )}
+                    </select>
                   </label>
                   <label className="field">
                     Config
@@ -480,14 +982,19 @@ export function UnitActionModal({
                   </label>
                   <label className="field">
                     Facing
-                    <input
-                      maxLength={40}
-                      placeholder="East / North-East"
+                    <select
                       value={pricing.facing}
                       onChange={(e) =>
                         setPricing({ ...pricing, facing: e.target.value })
                       }
-                    />
+                    >
+                      <option value="">Select facing…</option>
+                      {UNIT_FACING_OPTIONS.map((f) => (
+                        <option key={f} value={f}>
+                          {f}
+                        </option>
+                      ))}
+                    </select>
                   </label>
                   <label className="field">
                     Base price (₹)
@@ -555,7 +1062,44 @@ export function UnitActionModal({
                     )}
                   </label>
                 </fieldset>
-                <label className="field">
+                <label className="field" style={{ marginTop: 8 }}>
+                  Unit description
+                  <textarea
+                    rows={2}
+                    maxLength={1000}
+                    value={pricing.description}
+                    onChange={(e) =>
+                      setPricing({ ...pricing, description: e.target.value })
+                    }
+                  />
+                </label>
+                <div className="field" style={{ marginTop: 8 }}>
+                  Amenities
+                  <div className="wizard-amenity-chips">
+                    {DEFAULT_AMENITY_OPTIONS.map((am) => {
+                      const active = pricing.amenities.includes(am);
+                      return (
+                        <button
+                          key={am}
+                          type="button"
+                          className={`wizard-chip-btn ${active ? "selected" : ""}`}
+                          onClick={() =>
+                            setPricing({
+                              ...pricing,
+                              amenities: active
+                                ? pricing.amenities.filter((x) => x !== am)
+                                : [...pricing.amenities, am],
+                            })
+                          }
+                        >
+                          {active && <Check size={10} />}
+                          {am}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <label className="field" style={{ marginTop: 8 }}>
                   Notes
                   <input
                     maxLength={500}
@@ -611,7 +1155,7 @@ export function UnitActionModal({
                   </button>
                   <button type="submit" className="btn primary" disabled={busy}>
                     <CheckCircle2 size={14} />
-                    Save pricing
+                    Save unit details
                   </button>
                 </div>
               </form>
@@ -627,9 +1171,11 @@ export function UnitActionModal({
             >
               <div>
                 <small>Buyer / Lead</small>
-                <b>{buyerLead?.name || "—"}</b>
-                {buyerLead?.phone && (
-                  <small style={{ color: "#738768" }}>{buyerLead.phone}</small>
+                <b>{buyerLead?.name || buyerClient?.name || "—"}</b>
+                {(buyerLead?.phone || buyerClient?.phone) && (
+                  <small style={{ color: "#738768" }}>
+                    {buyerLead?.phone || buyerClient?.phone}
+                  </small>
                 )}
               </div>
               <div>
@@ -709,61 +1255,296 @@ export function UnitActionModal({
 
             {mode === "overview" && (
               <div>
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-                    gap: 10,
-                    padding: 12,
-                    border: "1px solid #e4ebdc",
-                    borderRadius: 8,
-                    background: "#fff",
-                  }}
-                >
-                  <div>
-                    <small style={{ fontSize: 9, color: "#8a9981" }}>
-                      Base price
-                    </small>
-                    <div style={{ fontWeight: 600, color: "#58734d" }}>
-                      {unit.basePrice ? inr(unit.basePrice) : "—"}
-                    </div>
-                  </div>
-                  <div>
-                    <small style={{ fontSize: 9, color: "#8a9981" }}>
-                      Floor rise + PLC + Other
-                    </small>
-                    <div style={{ fontWeight: 600, color: "#58734d" }}>
-                      {inr(
-                        (unit.floorRise || 0) +
-                          (unit.plcAmount || 0) +
-                          (unit.otherCharges || 0),
+                <div className="unit-sales-grid">
+                  <div className="unit-sales-card">
+                    <h4>Pricing &amp; Financials</h4>
+                    <div className="unit-kv-list">
+                      <div>
+                        <span>Base price</span>
+                        <b>{unit.basePrice ? inr(unit.basePrice) : "—"}</b>
+                      </div>
+                      <div>
+                        <span>Floor rise + PLC + Other</span>
+                        <b>
+                          {inr(
+                            (unit.floorRise || 0) +
+                              (unit.plcAmount || 0) +
+                              (unit.otherCharges || 0),
+                          )}
+                        </b>
+                      </div>
+                      <div>
+                        <span>List / Agreement value</span>
+                        <b>{priceBase ? inr(priceBase) : "—"}</b>
+                      </div>
+                      <div>
+                        <span>Rate / sq ft (Carpet / Built-up)</span>
+                        <b>
+                          {carpetRate ? `${inr(carpetRate)}/sf` : "—"}
+                          {builtupRate ? ` · ${inr(builtupRate)}/sf` : ""}
+                        </b>
+                      </div>
+                      {data.permissions.manageCommission && (
+                        <div>
+                          <span>Commission</span>
+                          <b>
+                            {unit.commissionStatus || "Not yet invoiced"}
+                            {unit.commissionAmount
+                              ? ` · ${inr(unit.commissionAmount)}`
+                              : ""}
+                          </b>
+                        </div>
                       )}
+                      <div>
+                        <span>Milestone verified</span>
+                        <b>
+                          {unit.collectionMilestone || "None"}
+                          {unit.collectionVerifiedAt
+                            ? ` (${dateLabel(unit.collectionVerifiedAt)})`
+                            : ""}
+                        </b>
+                      </div>
                     </div>
                   </div>
-                  <div>
-                    <small style={{ fontSize: 9, color: "#8a9981" }}>
-                      Commission status
-                    </small>
-                    <div style={{ fontWeight: 600, color: "#58734d" }}>
-                      {unit.commissionStatus || "Not yet invoiced"}
-                      {unit.commissionAmount
-                        ? ` · ${inr(unit.commissionAmount)}`
-                        : ""}
-                    </div>
-                  </div>
-                  <div>
-                    <small style={{ fontSize: 9, color: "#8a9981" }}>
-                      Milestone verified
-                    </small>
-                    <div style={{ fontWeight: 600, color: "#58734d" }}>
-                      {unit.collectionMilestone || "None"}
-                      {unit.collectionVerifiedAt
-                        ? ` (${dateLabel(unit.collectionVerifiedAt)})`
-                        : ""}
+                  <div className="unit-sales-card">
+                    <h4>Property, Area &amp; Orientation</h4>
+                    <div className="unit-kv-list">
+                      <div>
+                        <span>Category / Type</span>
+                        <b>
+                          {resolvedCategory} · {resolvedType}
+                        </b>
+                      </div>
+                      <div>
+                        <span>Carpet / Super built-up</span>
+                        <b>
+                          {unit.carpetSqft ? `${unit.carpetSqft} sf` : "—"}
+                          {unit.superBuiltupArea
+                            ? ` / ${unit.superBuiltupArea} sf`
+                            : ""}
+                        </b>
+                      </div>
+                      <div>
+                        <span>Facing</span>
+                        <b>{unit.facing || "—"}</b>
+                      </div>
+                      <div>
+                        <span>Project &amp; RERA</span>
+                        <b>
+                          {prop?.projectName || prop?.name || unit.projectName || "—"}
+                          {unit.reraNumber || prop?.reraNumber
+                            ? ` (${unit.reraNumber || prop?.reraNumber})`
+                            : ""}
+                        </b>
+                      </div>
+                      <div>
+                        <span>Possession / Developer</span>
+                        <b>
+                          {[prop?.possession, developer?.name]
+                            .filter(Boolean)
+                            .join(" · ") || "—"}
+                        </b>
+                      </div>
                     </div>
                   </div>
                 </div>
-                <div className="modal-footer" style={{ padding: "14px 0 0" }}>
+
+                {resolvedMilestones.length > 0 && (
+                  <div className="unit-sales-card" style={{ marginBottom: 12 }}>
+                    <h4>Payment Milestones</h4>
+                    <table className="wizard-step4-table">
+                      <thead>
+                        <tr>
+                          <th>Milestone</th>
+                          <th>%</th>
+                          <th>Amount</th>
+                          <th>Due Stage</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {resolvedMilestones.map((m, idx) => (
+                          <tr key={idx}>
+                            <td>
+                              <b>{m.label}</b>
+                            </td>
+                            <td>{m.percentage}%</td>
+                            <td>
+                              {priceBase > 0
+                                ? inr(Math.round((priceBase * m.percentage) / 100))
+                                : "—"}
+                            </td>
+                            <td>{m.dueStage || "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div className="unit-sales-card" style={{ marginBottom: 12 }}>
+                  <h4>
+                    <span>Interested Buyers</span>
+                    <span className="unit-interest-badge">
+                      <Heart size={10} />
+                      Interested ({interestedCount})
+                    </span>
+                  </h4>
+                  {hiddenInterestCount > 0 && (
+                    <p className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
+                      {interestedBuyers.length} visible to you ·{" "}
+                      {hiddenInterestCount} with another advisor
+                    </p>
+                  )}
+                  {interestedBuyers.length > 0 ? (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                        marginBottom: 8,
+                      }}
+                    >
+                      {interestedBuyers.map((ib) => (
+                        <div
+                          key={ib.id}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            padding: "6px 9px",
+                            borderRadius: 7,
+                            background: "#fafcf7",
+                            border: "1px solid #e6eee0",
+                            fontSize: 11.5,
+                          }}
+                        >
+                          <span>
+                            <b>{ib.buyerName || "Buyer"}</b>
+                            {ib.buyerPhone && (
+                              <small className="muted"> · {ib.buyerPhone}</small>
+                            )}
+                          </span>
+                          {canMarkInterest && (
+                            <button
+                              type="button"
+                              className="text-action danger-text"
+                              disabled={busy}
+                              onClick={() =>
+                                runAction(
+                                  "unit.interest.remove",
+                                  { unitId: unit.id, interestId: ib.id },
+                                  false,
+                                )
+                              }
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="muted" style={{ fontSize: 11, marginBottom: 8 }}>
+                      {interestedCount === 0
+                        ? "No additional buyers marked Interested."
+                        : "Interested buyers are managed by another advisor."}
+                    </p>
+                  )}
+                  {canMarkInterest && interestOptions.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 8,
+                        alignItems: "center",
+                      }}
+                    >
+                      <select
+                        aria-label="Select buyer to mark interested"
+                        style={{
+                          flex: "1 1 180px",
+                          minHeight: 32,
+                          borderRadius: 7,
+                          border: "1px solid #dbe2db",
+                          padding: "5px 8px",
+                          fontSize: 11.5,
+                        }}
+                        value={interestBuyerKey}
+                        onChange={(e) => setInterestBuyerKey(e.target.value)}
+                      >
+                        <option value="">Add interested buyer…</option>
+                        {interestOptions.map((o) => (
+                          <option key={o.key} value={o.key}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn secondary mini-btn"
+                        disabled={busy || !interestBuyerKey}
+                        onClick={() => {
+                          const picked = interestOptions.find(
+                            (o) => o.key === interestBuyerKey,
+                          );
+                          if (!picked) return;
+                          void runAction(
+                            "unit.interest.set",
+                            {
+                              unitId: unit.id,
+                              clientId: picked.clientId ?? null,
+                              leadId: picked.leadId ?? null,
+                            },
+                            false,
+                          );
+                        }}
+                      >
+                        <Heart size={12} />
+                        Mark Interested
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {(resolvedAmenities.length > 0 || resolvedDescription) && (
+                  <div className="unit-sales-card" style={{ marginBottom: 12 }}>
+                    <h4>Amenities &amp; Description</h4>
+                    {resolvedAmenities.length > 0 && (
+                      <div className="wizard-amenity-chips" style={{ marginBottom: 8 }}>
+                        {resolvedAmenities.map((am) => (
+                          <span key={am} className="wizard-chip-btn selected">
+                            {am}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {resolvedDescription && (
+                      <p className="muted" style={{ fontSize: 11.5, lineHeight: 1.5 }}>
+                        {resolvedDescription}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="modal-footer" style={{ padding: "10px 0 0" }}>
+                  {buyerLead && (
+                    <button
+                      type="button"
+                      className="btn secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction(
+                          "lead.share",
+                          { id: buyerLead.id, propertyId: unit.propertyId },
+                          false,
+                        )
+                      }
+                    >
+                      <MessageCircle size={14} />
+                      Share via WhatsApp
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn secondary"
@@ -942,10 +1723,15 @@ export function AddUnitDialog({
   const [propertyId, setPropertyId] = useState(
     String(defaultPropertyId || props[0]?.id || ""),
   );
+  const initialProp = props.find(
+    (p) => p.id === Number(defaultPropertyId || props[0]?.id || 0),
+  );
   const [form, setForm] = useState({
     unitNo: "",
     tower: "",
     floor: "",
+    category: initialProp?.category || "Residential",
+    type: initialProp?.type || CATEGORY_TYPES.Residential[0],
     config: "",
     facing: "",
     carpetSqft: "",
@@ -955,20 +1741,26 @@ export function AddUnitDialog({
     plcAmount: "",
     otherCharges: "",
     listPrice: "",
+    description: "",
+    amenities: initialProp?.amenities ?? ([] as string[]),
+    paymentMilestones:
+      initialProp?.paymentMilestones ??
+      DEFAULT_PAYMENT_MILESTONES.map((m) => ({ ...m })),
     notes: "",
   });
   const [error, setError] = useState("");
 
-  const componentSum =
-    (Number(form.basePrice) || 0) +
-    (Number(form.floorRise) || 0) +
-    (Number(form.plcAmount) || 0) +
-    (Number(form.otherCharges) || 0);
+  const componentSum = computeUnitListPrice({
+    basePrice: Number(form.basePrice) || 0,
+    floorRise: Number(form.floorRise) || 0,
+    plcAmount: Number(form.plcAmount) || 0,
+    otherCharges: Number(form.otherCharges) || 0,
+  });
 
   return (
     <Modal
       title="Add unit"
-      subtitle="Add a single unit to tower/floor inventory with optional price breakdown."
+      subtitle="Add a single unit to tower/floor inventory with category, area, amenities and price breakdown."
       onClose={onClose}
       wide
     >
@@ -987,6 +1779,8 @@ export function AddUnitDialog({
             unitNo: form.unitNo,
             tower: form.tower,
             floor: form.floor,
+            category: form.category,
+            type: form.type,
             config: form.config,
             facing: form.facing,
             carpetSqft: form.carpetSqft ? Number(form.carpetSqft) : undefined,
@@ -1000,6 +1794,9 @@ export function AddUnitDialog({
               ? Number(form.otherCharges)
               : undefined,
             listPrice: resolvedList,
+            description: form.description,
+            amenities: form.amenities,
+            paymentMilestones: form.paymentMilestones,
             notes: form.notes,
           });
           if (r.ok) onClose();
@@ -1013,7 +1810,24 @@ export function AddUnitDialog({
               <select
                 required
                 value={propertyId}
-                onChange={(e) => setPropertyId(e.target.value)}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setPropertyId(nextId);
+                  const chosen = props.find((p) => p.id === Number(nextId));
+                  if (chosen) {
+                    setForm((prev) => ({
+                      ...prev,
+                      category: chosen.category || prev.category,
+                      type: chosen.type || prev.type,
+                      amenities: chosen.amenities?.length
+                        ? chosen.amenities
+                        : prev.amenities,
+                      paymentMilestones: chosen.paymentMilestones?.length
+                        ? chosen.paymentMilestones
+                        : prev.paymentMilestones,
+                    }));
+                  }
+                }}
               >
                 <option value="">Choose project…</option>
                 {props.map((p) => (
@@ -1052,6 +1866,39 @@ export function AddUnitDialog({
               />
             </label>
             <label className="field">
+              Category
+              <select
+                value={form.category}
+                onChange={(e) => {
+                  const nextCat = e.target.value;
+                  setForm({
+                    ...form,
+                    category: nextCat,
+                    type: (CATEGORY_TYPES[nextCat] ?? ["Apartment"])[0],
+                  });
+                }}
+              >
+                {PROPERTY_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              Type
+              <select
+                value={form.type}
+                onChange={(e) => setForm({ ...form, type: e.target.value })}
+              >
+                {(CATEGORY_TYPES[form.category] ?? ["Apartment"]).map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
               Config
               <input
                 maxLength={40}
@@ -1062,12 +1909,17 @@ export function AddUnitDialog({
             </label>
             <label className="field">
               Facing
-              <input
-                maxLength={40}
-                placeholder="e.g. East"
+              <select
                 value={form.facing}
                 onChange={(e) => setForm({ ...form, facing: e.target.value })}
-              />
+              >
+                <option value="">Select facing…</option>
+                {UNIT_FACING_OPTIONS.map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="field">
               Carpet area (sq ft)
@@ -1161,6 +2013,44 @@ export function AddUnitDialog({
               />
             </label>
           </fieldset>
+          <label className="field" style={{ marginTop: 10 }}>
+            Unit description
+            <textarea
+              rows={2}
+              maxLength={1000}
+              placeholder="Highlights, view, Vastu compliance…"
+              value={form.description}
+              onChange={(e) =>
+                setForm({ ...form, description: e.target.value })
+              }
+            />
+          </label>
+          <div className="field" style={{ marginTop: 10 }}>
+            Amenities
+            <div className="wizard-amenity-chips">
+              {DEFAULT_AMENITY_OPTIONS.map((am) => {
+                const active = form.amenities.includes(am);
+                return (
+                  <button
+                    key={am}
+                    type="button"
+                    className={`wizard-chip-btn ${active ? "selected" : ""}`}
+                    onClick={() =>
+                      setForm({
+                        ...form,
+                        amenities: active
+                          ? form.amenities.filter((x) => x !== am)
+                          : [...form.amenities, am],
+                      })
+                    }
+                  >
+                    {active && <Check size={10} />}
+                    {am}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           {error && (
             <p className="form-error" role="alert">
               {error}

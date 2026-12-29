@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Building2, Layers3, Plus, Search, Upload } from "lucide-react";
+import { Building2, Heart, Layers3, Plus, Search, Upload } from "lucide-react";
 import { useCRM } from "../context";
 import { inr } from "@/lib/finance-model";
 import { UNIT_STATUSES, type UnitStatus, type UnitView } from "@/lib/units-model";
@@ -61,14 +61,21 @@ export default function UnitMatrix({
   selectedPropertyId,
   onSelectPropertyId,
   showPropertyFilter = true,
+  showManagementActions = true,
+  onSelectUnit,
 }: {
   propertyIds?: number[];
   developerId?: number;
   selectedPropertyId?: number;
   onSelectPropertyId?: (id: number) => void;
   showPropertyFilter?: boolean;
+  showManagementActions?: boolean;
+  onSelectUnit?: (unit: UnitView) => void;
 }) {
   const { data } = useCRM();
+  const isChannelPartner = data.currentMember.role === "Channel Partner";
+  const canManageInventory =
+    !isChannelPartner && data.permissions.manageInventory;
   const [internalPropId, setInternalPropId] = useState<string>("all");
   const [towerFilter, setTowerFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -121,6 +128,10 @@ export default function UnitMatrix({
     () => new Map(data.leads.map((l) => [l.id, l.name])),
     [data.leads],
   );
+  const clientNameById = useMemo(
+    () => new Map(data.clients.map((c) => [c.id, c.name])),
+    [data.clients],
+  );
   const propById = useMemo(
     () => new Map(data.properties.map((p) => [p.id, p])),
     [data.properties],
@@ -131,15 +142,30 @@ export default function UnitMatrix({
     return scopedUnits.filter((u) => {
       const t = (u.tower || "Main").trim() || "Main";
       if (towerFilter !== "all" && t !== towerFilter) return false;
-      if (statusFilter !== "all" && u.status !== statusFilter) return false;
+      if (statusFilter === "Interested") {
+        if ((u.interestedCount ?? 0) <= 0) return false;
+      } else if (statusFilter !== "all" && u.status !== statusFilter) {
+        return false;
+      }
       if (q) {
-        const buyer = u.buyerLeadId ? leadNameById.get(u.buyerLeadId) || "" : "";
-        const hay = `${u.unitNo} ${u.tower} ${u.floor} ${u.config} ${u.facing} ${buyer}`.toLowerCase();
+        const buyer = u.buyerLeadId
+          ? leadNameById.get(u.buyerLeadId) || ""
+          : u.clientId
+            ? clientNameById.get(u.clientId) || ""
+            : "";
+        const hay = `${u.unitNo} ${u.tower} ${u.floor} ${u.config} ${u.facing} ${u.category || ""} ${u.type || ""} ${buyer}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [scopedUnits, towerFilter, statusFilter, query, leadNameById]);
+  }, [
+    scopedUnits,
+    towerFilter,
+    statusFilter,
+    query,
+    leadNameById,
+    clientNameById,
+  ]);
 
   const groupedByProperty = useMemo(() => {
     const byProp = new Map<number, UnitView[]>();
@@ -307,6 +333,9 @@ export default function UnitMatrix({
                 {s} ({counts[s]})
               </option>
             ))}
+            <option value="Interested">
+              Interested ({scopedUnits.filter((u) => (u.interestedCount ?? 0) > 0).length})
+            </option>
           </select>
         </label>
 
@@ -314,13 +343,13 @@ export default function UnitMatrix({
           <Search size={14} />
           <input
             aria-label="Search units"
-            placeholder="Unit no, config, buyer..."
+            placeholder="Unit no, config, facing, buyer..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         </label>
 
-        {data.permissions.manageInventory && (
+        {showManagementActions && canManageInventory && (
           <div style={{ display: "flex", gap: 6, marginLeft: "auto" }}>
             <button
               type="button"
@@ -386,9 +415,36 @@ export default function UnitMatrix({
             </button>
           );
         })}
+        {(() => {
+          const interestedUnitsCount = scopedUnits.filter(
+            (u) => (u.interestedCount ?? 0) > 0,
+          ).length;
+          return (
+            <button
+              type="button"
+              onClick={() =>
+                setStatusFilter((prev) =>
+                  prev === "Interested" ? "all" : "Interested",
+                )
+              }
+              className="unit-interest-badge"
+              style={{
+                padding: "4px 10px",
+                fontSize: 11,
+                cursor: "pointer",
+                boxShadow:
+                  statusFilter === "Interested"
+                    ? "0 0 0 1px #db2777"
+                    : undefined,
+              }}
+            >
+              <Heart size={11} />
+              Interested: {interestedUnitsCount}
+            </button>
+          );
+        })()}
         <span style={{ fontSize: 11, color: "#8a9981", marginLeft: "auto" }}>
-          Click any unit chip to book, hold, edit pricing, verify milestone or
-          mark sold.
+          Click any unit chip for sales details, pricing, interest &amp; booking.
         </span>
       </div>
 
@@ -534,19 +590,26 @@ export default function UnitMatrix({
                                 u.agreementValue || effectiveUnitPrice(u);
                               const buyer = u.buyerLeadId
                                 ? leadNameById.get(u.buyerLeadId)
-                                : undefined;
+                                : u.clientId
+                                  ? clientNameById.get(u.clientId)
+                                  : undefined;
+                              const interestedCount = u.interestedCount ?? 0;
                               return (
                                 <button
                                   key={u.id}
                                   type="button"
-                                  onClick={() => setActiveUnitId(u.id)}
+                                  onClick={() =>
+                                    onSelectUnit
+                                      ? onSelectUnit(u)
+                                      : setActiveUnitId(u.id)
+                                  }
                                   style={{
                                     display: "flex",
                                     flexDirection: "column",
                                     alignItems: "flex-start",
                                     gap: 3,
-                                    minWidth: 132,
-                                    maxWidth: 180,
+                                    minWidth: 142,
+                                    maxWidth: 196,
                                     padding: "8px 10px",
                                     borderRadius: 8,
                                     border: `1px solid ${st.border}`,
@@ -584,10 +647,11 @@ export default function UnitMatrix({
                                       opacity: 0.9,
                                     }}
                                   >
-                                    {u.config || "Unit"}
+                                    {u.config || u.type || "Unit"}
                                     {u.carpetSqft
                                       ? ` · ${u.carpetSqft} sf`
                                       : ""}
+                                    {u.facing ? ` · ${u.facing}` : ""}
                                   </div>
                                   <div
                                     style={{
@@ -597,6 +661,15 @@ export default function UnitMatrix({
                                   >
                                     {price ? inr(price) : "Price TBD"}
                                   </div>
+                                  {interestedCount > 0 && (
+                                    <span
+                                      className="unit-interest-badge"
+                                      style={{ fontSize: 9.5, padding: "1px 6px" }}
+                                    >
+                                      <Heart size={9} />
+                                      Interested ({interestedCount})
+                                    </span>
+                                  )}
                                   {buyer && (
                                     <small
                                       style={{

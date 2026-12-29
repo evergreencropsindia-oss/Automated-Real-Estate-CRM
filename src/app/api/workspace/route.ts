@@ -34,7 +34,7 @@ import {
 import { samePhone } from "@/lib/phone";
 import {
   adminPermission,
-  defaultPermission,
+  effectiveRolePermission,
   PERMISSION_KEYS,
   ROLES,
   type Permission,
@@ -242,14 +242,10 @@ export async function POST(req: NextRequest) {
     let id: number | undefined;
     let message = "Changes saved";
 
-    let perms: Permission = admin
-      ? adminPermission()
-      : defaultPermission(user.role);
-    if (!admin) {
-      const matrix = await getPermissionsMatrix();
-      const stored = matrix.find((r) => r.role === user.role);
-      if (stored) perms = stored;
-    }
+    const stored = admin
+      ? undefined
+      : (await getPermissionsMatrix()).find((r) => r.role === user.role);
+    const perms = effectiveRolePermission(user.role, stored);
 
     const allow = (key: keyof Permission, what: string = String(key)) =>
       demand(
@@ -399,7 +395,8 @@ export async function POST(req: NextRequest) {
         : (l.activeUnitId ?? l.unitId ?? null);
       if (targetStage === "Booked" && unitId) {
         demand(
-          perms.closeDeals || perms.manageBilling,
+          user.role !== "Channel Partner" &&
+            (perms.closeDeals || perms.manageBilling),
           `Your ${user.role} access does not include: Close deals or Manage billing.`,
         );
       }
@@ -609,6 +606,13 @@ export async function POST(req: NextRequest) {
     } else if (action === "lead.delete") {
       demand(admin, "Only the Master can delete leads. Mark the lead as lost instead.");
       const l = await findLead(p.id);
+      const hasActiveUnit = (await listUnits()).some(
+        (u) => u.status !== "Available" && u.buyerLeadId === l.id,
+      );
+      demand(
+        !hasActiveUnit,
+        "Release or reassign active On hold / Booked / Sold units before deleting this buyer/lead.",
+      );
       await deleteLead(l.id);
       await Promise.all([
         deleteActivitiesByLeadId(l.id),
@@ -1616,14 +1620,28 @@ export async function POST(req: NextRequest) {
     } else if (action === "client.delete") {
       demand(admin, "Only the Master can delete clients. Set the client to Archived instead.");
       const client = await findClient(p.id);
-      const [{ invoices }, { quotations }, allTasks, allDealTasks, allLeads] =
+      const [{ invoices }, { quotations }, allTasks, allDealTasks, allLeads, allUnits] =
         await Promise.all([
           listInvoices(),
           listQuotations(),
           listTasks(),
           listDealTasks(),
           listLeads(),
+          listUnits(),
         ]);
+      const clientLeadIds = new Set(
+        allLeads.filter((l) => l.clientId === client.id).map((l) => l.id),
+      );
+      const hasActiveUnit = allUnits.some(
+        (u) =>
+          u.status !== "Available" &&
+          (u.clientId === client.id ||
+            (u.buyerLeadId !== null && clientLeadIds.has(u.buyerLeadId))),
+      );
+      demand(
+        !hasActiveUnit,
+        "Release or reassign active On hold / Booked / Sold units before deleting this buyer/lead.",
+      );
       const hasActiveInvoice = invoices.some(
         (inv) => inv.clientId === client.id && inv.status !== "Cancelled",
       );

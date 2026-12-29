@@ -4,14 +4,17 @@ import { promisify } from "node:util";
 import {
   categoryOf,
   normalizeStage,
+  STAGES,
   type Activity,
   type AuditEntry,
   type BusinessProfile,
   type Client,
+  type FloorPlanEntry,
   type FollowUp,
   type Integration,
   type Lead,
   type Member,
+  type PaymentMilestone,
   type Property,
   type Settings,
   type StageChange,
@@ -54,7 +57,7 @@ import {
   updateRowsByIds,
   withSheetLock,
 } from "./sheets-db";
-import { rowToUnit, type UnitView } from "./units-model";
+import { rowToUnit, type UnitStatus, type UnitView } from "./units-model";
 
 const deriveScrypt = promisify(scrypt);
 
@@ -908,12 +911,64 @@ function leadToSheetRecord(l: Partial<LeadRow> & { id?: number }): Record<string
   return out;
 }
 
+export function parseStringList(raw: string | undefined | null): string[] {
+  if (!raw || !raw.trim()) return [];
+  const s = raw.trim();
+  if (s.startsWith("[")) {
+    const parsed = parseJson<unknown[]>(s, []);
+    if (Array.isArray(parsed)) {
+      return Array.from(
+        new Set(parsed.map((x) => String(x ?? "").trim()).filter(Boolean)),
+      );
+    }
+  }
+  return Array.from(
+    new Set(
+      s
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
+export function parsePaymentMilestones(
+  raw: string | undefined | null,
+): PaymentMilestone[] {
+  const parsed = parseJson<unknown[]>(raw, []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
+    .map((x) => ({
+      label: String(x.label ?? "").trim(),
+      percentage: Number(x.percentage) || 0,
+      dueStage: String(x.dueStage ?? "").trim(),
+    }))
+    .filter((m) => m.label.length > 0 || m.percentage > 0);
+}
+
+export function parseFloorPlan(
+  raw: string | undefined | null,
+): FloorPlanEntry[] {
+  const parsed = parseJson<unknown[]>(raw, []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
+    .map((x) => ({
+      floor: String(x.floor ?? "").trim(),
+      ...(x.tower ? { tower: String(x.tower).trim() } : {}),
+      unitCount: Math.max(0, Math.floor(Number(x.unitCount) || 0)),
+    }))
+    .filter((f) => f.floor.length > 0);
+}
+
 export function rowToProperty(r: Record<string, string>, idx = 0): PropertyRow {
   const type = r.type || "Apartment";
   const hasExplicitAvailable = r.available !== undefined && r.available !== "";
   const available = hasExplicitAvailable
     ? boolVal(r.available, true)
     : (r.status || "Available") !== "On hold";
+  const totalFloorsRaw = numVal(r.total_floors, 0);
   return {
     id: numVal(r.id, idx + 1),
     name: r.title || r.name || "",
@@ -934,6 +989,10 @@ export function rowToProperty(r: Record<string, string>, idx = 0): PropertyRow {
     phase: r.phase || "",
     carpetArea: numVal(r.carpet_area, 0),
     possession: r.possession || "",
+    ...(totalFloorsRaw > 0 ? { totalFloors: totalFloorsRaw } : {}),
+    amenities: parseStringList(r.amenities),
+    paymentMilestones: parsePaymentMilestones(r.payment_milestones_json),
+    floorPlan: parseFloorPlan(r.floor_plan_json),
   };
 }
 
@@ -961,6 +1020,14 @@ function propertyToSheetRecord(p: Partial<PropertyRow> & { id?: number }): Recor
   if (p.phase !== undefined) out.phase = p.phase;
   if (p.carpetArea !== undefined) out.carpet_area = String(p.carpetArea);
   if (p.possession !== undefined) out.possession = p.possession;
+  if (p.totalFloors !== undefined) out.total_floors = String(p.totalFloors);
+  if (p.amenities !== undefined) out.amenities = JSON.stringify(p.amenities);
+  if (p.paymentMilestones !== undefined) {
+    out.payment_milestones_json = JSON.stringify(p.paymentMilestones);
+  }
+  if (p.floorPlan !== undefined) {
+    out.floor_plan_json = JSON.stringify(p.floorPlan);
+  }
   return out;
 }
 
@@ -2108,9 +2175,11 @@ export async function updateClient(
 }
 
 export async function deleteClient(id: number): Promise<boolean> {
-  return withSheetLock("tab:Clients", async () => {
+  const deleted = await withSheetLock("tab:Clients", async () => {
     return deleteRowById("Clients", String(id));
   });
+  await deleteUnitInterestsByClientId(id);
+  return deleted;
 }
 
 // ============================================================================
@@ -2201,9 +2270,11 @@ export async function updateLead(
 }
 
 export async function deleteLead(id: number): Promise<boolean> {
-  return withSheetLock("tab:Leads", async () => {
+  const deleted = await withSheetLock("tab:Leads", async () => {
     return deleteRowById("Leads", String(id));
   });
+  await deleteUnitInterestsByLeadId(id);
+  return deleted;
 }
 
 // ============================================================================
@@ -4361,7 +4432,405 @@ export type SaveUnitInput = {
   reraNumber?: string;
   notes?: string;
   expectedLockVersion?: number;
+  category?: string;
+  type?: string;
+  description?: string;
+  amenities?: string[];
+  paymentMilestones?: PaymentMilestone[];
 };
+
+export interface UnitDetailRow {
+  id: number;
+  unitId: number;
+  category: string;
+  type: string;
+  description: string;
+  amenities: string[];
+  paymentMilestones: PaymentMilestone[];
+  updatedAt: string;
+}
+
+export interface UnitInterestRecord {
+  id: number;
+  unitId: number;
+  propertyId: number;
+  clientId: number | null;
+  leadId: number | null;
+  memberId: number | null;
+  status: "Interested" | "Withdrawn";
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function rowToUnitDetail(
+  r: Record<string, string>,
+  idx = 0,
+): UnitDetailRow {
+  return {
+    id: numVal(r.id, idx + 1),
+    unitId: numVal(r.unit_id, 0),
+    category: (r.category || "").trim(),
+    type: (r.type || "").trim(),
+    description: r.description || "",
+    amenities: parseStringList(r.amenities),
+    paymentMilestones: parsePaymentMilestones(r.payment_milestones_json),
+    updatedAt: isoVal(r.updated_at),
+  };
+}
+
+export async function listUnitDetails(): Promise<UnitDetailRow[]> {
+  if (!sheetsConfigured()) return [];
+  const rows = await getRows("UnitDetails");
+  return rows.map((r, i) => rowToUnitDetail(r, i));
+}
+
+export async function findUnitDetailByUnitId(
+  unitId: number,
+): Promise<UnitDetailRow | null> {
+  const rows = await listUnitDetails();
+  return rows.find((d) => d.unitId === unitId) ?? null;
+}
+
+export async function upsertUnitDetail(
+  unitId: number,
+  patch: {
+    category?: string;
+    type?: string;
+    description?: string;
+    amenities?: string[];
+    paymentMilestones?: PaymentMilestone[];
+  },
+): Promise<UnitDetailRow> {
+  return withSheetLock("tab:UnitDetails", async () => {
+    const rows = await getRows("UnitDetails");
+    const existing = rows.find((r) => numVal(r.unit_id, 0) === unitId);
+    const now = new Date().toISOString();
+    if (existing) {
+      const upd: Record<string, unknown> = { updated_at: now };
+      if (patch.category !== undefined) upd.category = patch.category;
+      if (patch.type !== undefined) upd.type = patch.type;
+      if (patch.description !== undefined) upd.description = patch.description;
+      if (patch.amenities !== undefined) {
+        upd.amenities = JSON.stringify(patch.amenities);
+      }
+      if (patch.paymentMilestones !== undefined) {
+        upd.payment_milestones_json = JSON.stringify(patch.paymentMilestones);
+      }
+      const saved = await updateRowById("UnitDetails", existing.id, upd);
+      return rowToUnitDetail(saved ?? existing);
+    }
+
+    const id = nextNumericId(rows);
+    const rec: Record<string, unknown> = {
+      id,
+      unit_id: unitId,
+      category: patch.category ?? "",
+      type: patch.type ?? "",
+      description: patch.description ?? "",
+      amenities: JSON.stringify(patch.amenities ?? []),
+      payment_milestones_json: JSON.stringify(patch.paymentMilestones ?? []),
+      updated_at: now,
+    };
+    await appendRow("UnitDetails", rec);
+    return {
+      id,
+      unitId,
+      category: patch.category ?? "",
+      type: patch.type ?? "",
+      description: patch.description ?? "",
+      amenities: patch.amenities ?? [],
+      paymentMilestones: patch.paymentMilestones ?? [],
+      updatedAt: now,
+    };
+  });
+}
+
+export async function deleteUnitDetailsByUnitId(
+  unitId: number,
+): Promise<number> {
+  return withSheetLock("tab:UnitDetails", async () => {
+    return deleteRowsWhere(
+      "UnitDetails",
+      (r) => numVal(r.unit_id, 0) === unitId,
+    );
+  });
+}
+
+export function rowToUnitInterest(
+  r: Record<string, string>,
+  idx = 0,
+): UnitInterestRecord {
+  const created = isoVal(r.created_at);
+  const rawStatus = (r.status || "Interested").trim();
+  const status: "Interested" | "Withdrawn" =
+    rawStatus === "Withdrawn" ? "Withdrawn" : "Interested";
+  return {
+    id: numVal(r.id, idx + 1),
+    unitId: numVal(r.unit_id, 0),
+    propertyId: numVal(r.property_id, 0),
+    clientId: intOrNull(r.client_id),
+    leadId: intOrNull(r.lead_id),
+    memberId: intOrNull(r.member_id),
+    status,
+    note: r.note || "",
+    createdAt: created,
+    updatedAt: isoVal(r.updated_at, created),
+  };
+}
+
+export async function listUnitInterests(): Promise<UnitInterestRecord[]> {
+  if (!sheetsConfigured()) return [];
+  const rows = await getRows("UnitInterests");
+  return rows.map((r, i) => rowToUnitInterest(r, i));
+}
+
+function sameInterestBuyer(
+  r: Record<string, string>,
+  clientId: number | null,
+  leadId: number | null,
+  leadIds?: number[],
+): boolean {
+  const rowClientId = intOrNull(r.client_id);
+  const rowLeadId = intOrNull(r.lead_id);
+  if (clientId && rowClientId && clientId === rowClientId) return true;
+  if (leadId && rowLeadId && leadId === rowLeadId) return true;
+  if (leadIds && leadIds.length > 0 && rowLeadId && leadIds.includes(rowLeadId)) {
+    return true;
+  }
+  return false;
+}
+
+export async function upsertUnitInterest(input: {
+  unitId: number;
+  propertyId: number;
+  clientId: number | null;
+  leadId: number | null;
+  memberId: number | null;
+  note?: string;
+}): Promise<UnitInterestRecord> {
+  return withSheetLock("tab:UnitInterests", async () => {
+    const rows = await getRows("UnitInterests");
+    const now = new Date().toISOString();
+    const existing = rows.find(
+      (r) =>
+        numVal(r.unit_id, 0) === input.unitId &&
+        sameInterestBuyer(r, input.clientId, input.leadId),
+    );
+    if (existing) {
+      const upd: Record<string, unknown> = {
+        property_id: input.propertyId,
+        client_id: input.clientId ?? intOrNull(existing.client_id) ?? "",
+        lead_id: input.leadId ?? intOrNull(existing.lead_id) ?? "",
+        member_id: input.memberId ?? intOrNull(existing.member_id) ?? "",
+        status: "Interested",
+        updated_at: now,
+      };
+      if (input.note !== undefined) upd.note = input.note;
+      const saved = await updateRowById("UnitInterests", existing.id, upd);
+      return rowToUnitInterest(saved ?? existing);
+    }
+
+    const id = nextNumericId(rows);
+    const record: UnitInterestRecord = {
+      id,
+      unitId: input.unitId,
+      propertyId: input.propertyId,
+      clientId: input.clientId,
+      leadId: input.leadId,
+      memberId: input.memberId,
+      status: "Interested",
+      note: input.note ?? "",
+      createdAt: now,
+      updatedAt: now,
+    };
+    await appendRow("UnitInterests", {
+      id,
+      unit_id: record.unitId,
+      property_id: record.propertyId,
+      client_id: record.clientId ?? "",
+      lead_id: record.leadId ?? "",
+      member_id: record.memberId ?? "",
+      status: record.status,
+      note: record.note,
+      created_at: record.createdAt,
+      updated_at: record.updatedAt,
+    });
+    return record;
+  });
+}
+
+export async function removeUnitInterest(input: {
+  unitId?: number;
+  clientId?: number | null;
+  leadId?: number | null;
+  leadIds?: number[];
+  interestId?: number;
+}): Promise<number> {
+  return withSheetLock("tab:UnitInterests", async () => {
+    if (input.interestId && input.interestId > 0) {
+      return deleteRowsWhere(
+        "UnitInterests",
+        (r) =>
+          numVal(r.id, 0) === input.interestId &&
+          (!input.unitId || numVal(r.unit_id, 0) === input.unitId),
+      );
+    }
+    if (!input.unitId) return 0;
+    return deleteRowsWhere(
+      "UnitInterests",
+      (r) =>
+        numVal(r.unit_id, 0) === input.unitId &&
+        sameInterestBuyer(
+          r,
+          input.clientId ?? null,
+          input.leadId ?? null,
+          input.leadIds,
+        ),
+    );
+  });
+}
+
+export async function deleteUnitInterestsByUnitId(
+  unitId: number,
+): Promise<number> {
+  return withSheetLock("tab:UnitInterests", async () => {
+    return deleteRowsWhere(
+      "UnitInterests",
+      (r) => numVal(r.unit_id, 0) === unitId,
+    );
+  });
+}
+
+export async function deleteUnitInterestsByClientId(
+  clientId: number,
+): Promise<number> {
+  return withSheetLock("tab:UnitInterests", async () => {
+    return deleteRowsWhere(
+      "UnitInterests",
+      (r) => numVal(r.client_id, 0) === clientId,
+    );
+  });
+}
+
+export async function deleteUnitInterestsByLeadId(
+  leadId: number,
+): Promise<number> {
+  return withSheetLock("tab:UnitInterests", async () => {
+    return deleteRowsWhere(
+      "UnitInterests",
+      (r) => numVal(r.lead_id, 0) === leadId,
+    );
+  });
+}
+
+const INTERNAL_DEAL_CHECKLIST = [
+  "Verify client identity and contact details",
+  "Confirm budget, preferred location and configuration",
+  "Share shortlisted inventory and record feedback",
+  "Schedule and complete a site visit",
+  "Prepare cost sheet / quotation and obtain approval",
+  "Collect booking amount and share receipt",
+  "Complete agreement, registration and handover",
+];
+
+async function openDealTaskForLead(
+  lead: LeadRow,
+  actorId?: number | null,
+): Promise<{ dealTask: DealTaskRow; created: boolean }> {
+  const existing = await findDealTaskByLeadId(lead.id);
+  if (existing) return { dealTask: existing, created: false };
+  const code = await allocateNextDealCode();
+  const created = await createDealTask({
+    code,
+    leadId: lead.id,
+    clientId: lead.clientId ?? null,
+    assigneeId: lead.memberId,
+    stage: lead.stage || "New",
+    title: `Deal file — ${lead.name}`,
+    status: "Open",
+    priority: "Normal",
+    dueAt: new Date(Date.now() + 14 * 86400000).toISOString(),
+    note: INTERNAL_DEAL_CHECKLIST.map((t, i) => `${i + 1}. ${t}`).join("\n"),
+    createdById: actorId ?? lead.memberId,
+  });
+  return { dealTask: created, created: true };
+}
+
+async function resolveOrCreateBuyerLead(input: {
+  clientId?: number | null;
+  leadId?: number | null;
+  actorId?: number | null;
+  autoCreateForClient: boolean;
+}): Promise<{
+  clientId: number | null;
+  lead: LeadRow | null;
+  createdLeadId?: number;
+  createdDealTaskId?: number;
+}> {
+  if (input.leadId) {
+    const lead = await findLeadById(input.leadId);
+    if (!lead) throw new UnitStoreError("Buyer lead not found.", 404);
+    const resolvedClientId = input.clientId ?? lead.clientId ?? null;
+    if (resolvedClientId) {
+      const client = await findClientById(resolvedClientId);
+      if (!client) throw new UnitStoreError("Buyer client not found.", 404);
+    }
+    return { clientId: resolvedClientId, lead };
+  }
+
+  if (input.clientId) {
+    const client = await findClientById(input.clientId);
+    if (!client) throw new UnitStoreError("Buyer client not found.", 404);
+    const leads = await listLeads(client.ownerId || input.actorId || 1);
+    const existingLead = leads.find(
+      (l) =>
+        l.clientId === client.id &&
+        normalizeStage(l.stage) !== "Cancelled",
+    );
+    if (existingLead) {
+      return { clientId: client.id, lead: existingLead };
+    }
+    if (!input.autoCreateForClient) {
+      return { clientId: client.id, lead: null };
+    }
+    const now = new Date().toISOString();
+    const createdLead = await createLead({
+      name: client.name,
+      email: client.email,
+      phone: client.phone,
+      source: client.source || "Manual",
+      stage: "New",
+      budget: client.budget,
+      location: client.location,
+      beds: client.beds,
+      area: client.area,
+      memberId: client.ownerId || input.actorId || 1,
+      color: client.color || "sage",
+      clientId: client.id,
+      unread: false,
+      consent: client.consent,
+      demo: client.demo,
+      externalId: null,
+      lastInboundAt: null,
+      lastContactAt: now,
+      lastFollowupAt: null,
+      stageUpdatedAt: now,
+    });
+    const { dealTask, created: dealTaskCreated } = await openDealTaskForLead(
+      createdLead,
+      input.actorId,
+    );
+    return {
+      clientId: client.id,
+      lead: createdLead,
+      createdLeadId: createdLead.id,
+      ...(dealTaskCreated ? { createdDealTaskId: dealTask.id } : {}),
+    };
+  }
+
+  return { clientId: null, lead: null };
+}
 
 function unitDuplicateKey(
   propertyId: number,
@@ -4383,7 +4852,7 @@ export async function findUnitById(id: number): Promise<UnitView | null> {
 }
 
 export async function saveUnit(input: SaveUnitInput): Promise<UnitView> {
-  return withSheetLock("tab:Units", async () => {
+  const savedUnit = await withSheetLock("tab:Units", async () => {
     const rows = await getRows("Units");
     const now = new Date().toISOString();
 
@@ -4539,6 +5008,34 @@ export async function saveUnit(input: SaveUnitInput): Promise<UnitView> {
       ),
     );
   });
+
+  if (
+    input.category !== undefined ||
+    input.type !== undefined ||
+    input.description !== undefined ||
+    input.amenities !== undefined ||
+    input.paymentMilestones !== undefined
+  ) {
+    const det = await upsertUnitDetail(savedUnit.id, {
+      category: input.category,
+      type: input.type,
+      description: input.description,
+      amenities: input.amenities,
+      paymentMilestones: input.paymentMilestones,
+    });
+    return {
+      ...savedUnit,
+      ...(det.category ? { category: det.category } : {}),
+      ...(det.type ? { type: det.type } : {}),
+      ...(det.description ? { description: det.description } : {}),
+      ...(det.amenities.length ? { amenities: det.amenities } : {}),
+      ...(det.paymentMilestones.length
+        ? { paymentMilestones: det.paymentMilestones }
+        : {}),
+    };
+  }
+
+  return savedUnit;
 }
 
 export async function bulkCreateUnitsSheet(
@@ -4662,6 +5159,123 @@ export async function bulkCreateUnitsSheet(
   });
 }
 
+async function bookUnitLocked(input: {
+  unitId: number;
+  leadId: number;
+  clientId?: number | null;
+  quotationId?: number | null;
+  agreementValue?: number;
+  expectedLockVersion?: number;
+  actorId?: number | null;
+}): Promise<UnitView> {
+  const unitRows = await getRows("Units");
+  const cur = unitRows.find((r) => numVal(r.id, 0) === input.unitId);
+  if (!cur) throw new UnitStoreError("Unit not found.", 404);
+
+  const status = (cur.status || "Available").trim();
+  if (status !== "Available" && status !== "On hold") {
+    throw new UnitConflictError(
+      `Unit ${cur.unit_no || input.unitId} is already ${status}.`,
+    );
+  }
+
+  const curVer = Math.max(1, numVal(cur.lock_version, 1));
+  if (
+    input.expectedLockVersion !== undefined &&
+    input.expectedLockVersion !== null &&
+    curVer !== input.expectedLockVersion
+  ) {
+    throw new UnitConflictError(
+      `Unit lock version mismatch (expected ${input.expectedLockVersion}, found ${curVer}).`,
+    );
+  }
+
+  const leadRows = await getRows("Leads");
+  const leadRow = leadRows.find((l) => numVal(l.id, 0) === input.leadId);
+  if (!leadRow) throw new UnitStoreError("Buyer lead not found.", 404);
+
+  const propertyId = numVal(cur.property_id, 0);
+  const propRow = (await getRows("Properties")).find(
+    (p) => numVal(p.id, 0) === propertyId,
+  );
+
+  const resolvedClientId =
+    input.clientId !== undefined && input.clientId !== null
+      ? input.clientId
+      : intOrNull(leadRow.client_id);
+
+  const listPrice = numVal(cur.list_price, 0);
+  const curAgVal = numVal(cur.agreement_value, 0);
+  const propPrice = numVal(propRow?.price, 0);
+  const agreementValue =
+    input.agreementValue && input.agreementValue > 0
+      ? input.agreementValue
+      : curAgVal || listPrice || propPrice;
+  const basePrice = numVal(cur.base_price, 0) || listPrice || agreementValue;
+
+  let quotationId = input.quotationId ?? null;
+  if (!quotationId) {
+    const ref = `EST-Q-U${input.unitId}-${Date.now().toString(36).toUpperCase().slice(-5)}`;
+    const { quotation } = await createQuotation(
+      {
+        reference: ref,
+        clientId: resolvedClientId ?? 0,
+        propertyId: propertyId > 0 ? propertyId : null,
+        lenderId: null,
+        vertical: "Real estate",
+        status: "Accepted",
+        propertyValue: agreementValue,
+        loanAmount: 0,
+        subtotal: agreementValue,
+        taxTotal: 0,
+        grandTotal: agreementValue,
+        cashRequirement: agreementValue,
+        invoiceNumber: "",
+        invoiceId: null,
+        commissionInvoiceId: null,
+        validUntil: null,
+        note: `Unit ${cur.unit_no || input.unitId} booking quotation`,
+        createdById: input.actorId ?? null,
+        unitId: input.unitId,
+        basePrice,
+      },
+      [
+        {
+          category: "Property",
+          label: "Agreement value",
+          detail: `Unit ${cur.unit_no || input.unitId}`,
+          amount: agreementValue,
+          gstBps: 0,
+          sortOrder: 0,
+        },
+      ],
+    );
+    quotationId = quotation.id;
+  }
+
+  const now = new Date().toISOString();
+  const nextVer = curVer + 1;
+  const savedUnit = await updateRowById("Units", String(input.unitId), {
+    status: "Booked",
+    buyer_lead_id: input.leadId,
+    client_id: resolvedClientId ?? "",
+    quotation_id: quotationId ?? "",
+    booked_at: now,
+    agreement_value: agreementValue,
+    hold_expires_at: "",
+    lock_version: nextVer,
+    updated_at: now,
+  });
+
+  await updateRowById("Leads", String(input.leadId), {
+    active_unit_id: input.unitId,
+    unit_id: input.unitId,
+    booking_date: now,
+  });
+
+  return rowToUnit(savedUnit ?? cur);
+}
+
 export async function bookUnitAtomic(input: {
   unitId: number;
   leadId: number;
@@ -4671,17 +5285,314 @@ export async function bookUnitAtomic(input: {
   expectedLockVersion?: number;
   actorId?: number | null;
 }): Promise<UnitView> {
+  return withSheetLock("tab:Units", () => bookUnitLocked(input));
+}
+
+async function sellUnitLocked(input: {
+  unitId: number;
+  agreementValue?: number;
+  expectedLockVersion?: number;
+  actorId?: number | null;
+}): Promise<UnitView> {
+  const unitRows = await getRows("Units");
+  const cur = unitRows.find((r) => numVal(r.id, 0) === input.unitId);
+  if (!cur) throw new UnitStoreError("Unit not found.", 404);
+
+  if ((cur.status || "").trim() !== "Booked") {
+    throw new UnitConflictError(
+      `Only a Booked unit can be marked Sold (current status: ${cur.status || "Available"}).`,
+    );
+  }
+
+  const curVer = Math.max(1, numVal(cur.lock_version, 1));
+  if (
+    input.expectedLockVersion !== undefined &&
+    input.expectedLockVersion !== null &&
+    curVer !== input.expectedLockVersion
+  ) {
+    throw new UnitConflictError(
+      `Unit lock version mismatch (expected ${input.expectedLockVersion}, found ${curVer}).`,
+    );
+  }
+
+  const now = new Date().toISOString();
+  const nextVer = curVer + 1;
+  const upd: Record<string, unknown> = {
+    status: "Sold",
+    sold_at: now,
+    lock_version: nextVer,
+    updated_at: now,
+  };
+  if (input.agreementValue && input.agreementValue > 0) {
+    upd.agreement_value = input.agreementValue;
+  }
+
+  const saved = await updateRowById("Units", String(input.unitId), upd);
+  const buyerLeadId = intOrNull(cur.buyer_lead_id);
+  if (buyerLeadId) {
+    await updateRowById("Leads", String(buyerLeadId), {
+      closed_at: now,
+    });
+  }
+
+  return rowToUnit(saved ?? cur);
+}
+
+export async function sellUnitAtomic(input: {
+  unitId: number;
+  agreementValue?: number;
+  expectedLockVersion?: number;
+  actorId?: number | null;
+}): Promise<UnitView> {
+  return withSheetLock("tab:Units", () => sellUnitLocked(input));
+}
+
+async function releaseUnitLocked(input: {
+  unitId: number;
+  reason: string;
+  expectedLockVersion?: number;
+  actorId?: number | null;
+  allowFromSold?: boolean;
+}): Promise<UnitView> {
+  const reason = String(input.reason ?? "").trim();
+  if (reason.length < 5) {
+    throw new UnitStoreError(
+      "Release reason must be at least 5 characters.",
+      400,
+    );
+  }
+
+  const unitRows = await getRows("Units");
+  const cur = unitRows.find((r) => numVal(r.id, 0) === input.unitId);
+  if (!cur) throw new UnitStoreError("Unit not found.", 404);
+
+  const curStatus = (cur.status || "").trim();
+  if (curStatus !== "Booked" && !(input.allowFromSold && curStatus === "Sold")) {
+    throw new UnitConflictError(
+      `Only a Booked unit can be released (current status: ${cur.status || "Available"}).`,
+    );
+  }
+
+  const curVer = Math.max(1, numVal(cur.lock_version, 1));
+  if (
+    input.expectedLockVersion !== undefined &&
+    input.expectedLockVersion !== null &&
+    curVer !== input.expectedLockVersion
+  ) {
+    throw new UnitConflictError(
+      `Unit lock version mismatch (expected ${input.expectedLockVersion}, found ${curVer}).`,
+    );
+  }
+
+  const quotationId = intOrNull(cur.quotation_id);
+  const now = new Date().toISOString();
+
+  if (quotationId) {
+    const foundQuote = await findQuotationById(quotationId);
+    if (foundQuote) {
+      const { invoices } = await listInvoices();
+      const linkedIds = [
+        foundQuote.quotation.invoiceId,
+        foundQuote.quotation.commissionInvoiceId,
+      ].filter((x): x is number => typeof x === "number" && x > 0);
+
+      const activeInvoice = invoices.find(
+        (inv) => linkedIds.includes(inv.id) && inv.status !== "Cancelled",
+      );
+      if (activeInvoice) {
+        throw new UnitConflictError(
+          `Cannot release unit: linked quotation ${foundQuote.quotation.reference} has active invoice ${activeInvoice.number}. Cancel the invoice first.`,
+        );
+      }
+
+      await updateQuotation(quotationId, {
+        status: "Cancelled",
+        updatedAt: now,
+      });
+    }
+  }
+
+  const nextVer = curVer + 1;
+  const buyerLeadId = intOrNull(cur.buyer_lead_id);
+  const clientId = intOrNull(cur.client_id);
+
+  const saved = await updateRowById("Units", String(input.unitId), {
+    status: "Available",
+    buyer_lead_id: "",
+    client_id: "",
+    quotation_id: "",
+    booked_at: "",
+    sold_at: "",
+    agreement_value: "",
+    agreement_id: "",
+    commission_status: "",
+    commission_amount: "",
+    hold_expires_at: "",
+    collection_milestone: "None",
+    collection_verified_at: "",
+    collection_verified_by: "",
+    lock_version: nextVer,
+    updated_at: now,
+  });
+
+  if (buyerLeadId) {
+    await updateRowById("Leads", String(buyerLeadId), {
+      active_unit_id: "",
+      unit_id: "",
+      booking_date: "",
+      closed_at: "",
+    });
+  }
+
+  const actor = input.actorId ? await findMemberById(input.actorId) : null;
+  await addAudit(
+    input.actorId ?? null,
+    actor?.name || "System",
+    "Unit released",
+    `Unit ${cur.unit_no || input.unitId} released back to Available. Reason: ${reason}`,
+  );
+
+  if (buyerLeadId) {
+    await createActivity({
+      leadId: buyerLeadId,
+      clientId,
+      memberId: input.actorId ?? null,
+      kind: "event",
+      body: `Unit ${cur.unit_no || input.unitId} booking released. Reason: ${reason}`,
+      status: "Recorded",
+      externalId: null,
+    });
+  }
+
+  return rowToUnit(saved ?? cur);
+}
+
+export async function releaseUnitAtomic(input: {
+  unitId: number;
+  reason: string;
+  expectedLockVersion?: number;
+  actorId?: number | null;
+}): Promise<UnitView> {
+  return withSheetLock("tab:Units", () => releaseUnitLocked(input));
+}
+
+async function holdUnitLocked(input: {
+  unitId: number;
+  holdExpiresAt?: string;
+  expectedLockVersion?: number;
+  targetStatus?: "On hold" | "Available";
+  buyerLeadId?: number | null;
+  clientId?: number | null;
+}): Promise<UnitView> {
+  const unitRows = await getRows("Units");
+  const cur = unitRows.find((r) => numVal(r.id, 0) === input.unitId);
+  if (!cur) throw new UnitStoreError("Unit not found.", 404);
+
+  const status = (cur.status || "Available").trim();
+  if (status !== "Available" && status !== "On hold") {
+    throw new UnitConflictError(
+      `Cannot hold or unhold a unit with status ${status}.`,
+    );
+  }
+
+  const curVer = Math.max(1, numVal(cur.lock_version, 1));
+  if (
+    input.expectedLockVersion !== undefined &&
+    input.expectedLockVersion !== null &&
+    curVer !== input.expectedLockVersion
+  ) {
+    throw new UnitConflictError(
+      `Unit lock version mismatch (expected ${input.expectedLockVersion}, found ${curVer}).`,
+    );
+  }
+
+  const nextStatus =
+    input.targetStatus ?? (status === "Available" ? "On hold" : "Available");
+  const now = new Date().toISOString();
+  const upd: Record<string, unknown> = {
+    status: nextStatus,
+    hold_expires_at:
+      nextStatus === "On hold" ? (input.holdExpiresAt || "") : "",
+    lock_version: curVer + 1,
+    updated_at: now,
+  };
+  if (nextStatus === "Available") {
+    upd.buyer_lead_id = "";
+    upd.client_id = "";
+  } else {
+    if (input.buyerLeadId !== undefined) {
+      upd.buyer_lead_id = input.buyerLeadId ?? "";
+    }
+    if (input.clientId !== undefined) {
+      upd.client_id = input.clientId ?? "";
+    }
+  }
+  const saved = await updateRowById("Units", String(input.unitId), upd);
+
+  return rowToUnit(saved ?? cur);
+}
+
+export async function holdUnitAtomic(input: {
+  unitId: number;
+  holdExpiresAt?: string;
+  expectedLockVersion?: number;
+}): Promise<UnitView> {
+  return withSheetLock("tab:Units", () => holdUnitLocked(input));
+}
+
+async function isUnitOwnedByDifferentBuyer(
+  curUnit: { clientId: number | null; buyerLeadId: number | null },
+  input: { clientId?: number | null; leadId?: number | null },
+): Promise<boolean> {
+  const leadId = input.leadId ?? null;
+  const clientId = input.clientId ?? null;
+
+  if (leadId) {
+    if (curUnit.buyerLeadId !== null && leadId !== curUnit.buyerLeadId) {
+      return true;
+    }
+    if (curUnit.buyerLeadId === null && curUnit.clientId !== null) {
+      const incomingLead = await findLeadById(leadId);
+      if (!incomingLead || incomingLead.clientId !== curUnit.clientId) {
+        return true;
+      }
+    }
+  }
+
+  if (clientId) {
+    if (curUnit.clientId !== null && clientId !== curUnit.clientId) {
+      return true;
+    }
+    if (curUnit.clientId === null && curUnit.buyerLeadId !== null) {
+      const bookedLead = await findLeadById(curUnit.buyerLeadId);
+      if (
+        (!bookedLead || bookedLead.clientId !== clientId) &&
+        (!leadId || leadId !== curUnit.buyerLeadId)
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+export async function syncUnitStatusAtomic(input: {
+  unitId: number;
+  status: UnitStatus;
+  clientId?: number | null;
+  leadId?: number | null;
+  agreementValue?: number;
+  holdExpiresAt?: string;
+  reason?: string;
+  expectedLockVersion?: number;
+  actorId?: number | null;
+  allowFromSold?: boolean;
+}): Promise<UnitView> {
   return withSheetLock("tab:Units", async () => {
     const unitRows = await getRows("Units");
     const cur = unitRows.find((r) => numVal(r.id, 0) === input.unitId);
     if (!cur) throw new UnitStoreError("Unit not found.", 404);
-
-    const status = (cur.status || "Available").trim();
-    if (status !== "Available" && status !== "On hold") {
-      throw new UnitConflictError(
-        `Unit ${cur.unit_no || input.unitId} is already ${status}.`,
-      );
-    }
 
     const curVer = Math.max(1, numVal(cur.lock_version, 1));
     if (
@@ -4694,31 +5605,268 @@ export async function bookUnitAtomic(input: {
       );
     }
 
-    const leadRows = await getRows("Leads");
-    const leadRow = leadRows.find((l) => numVal(l.id, 0) === input.leadId);
-    if (!leadRow) throw new UnitStoreError("Buyer lead not found.", 404);
+    const curUnit = rowToUnit(cur);
+    const curStatus = curUnit.status;
+    const targetStatus = input.status;
+    const now = new Date().toISOString();
+    const actor = input.actorId ? await findMemberById(input.actorId) : null;
 
-    const propertyId = numVal(cur.property_id, 0);
-    const propRow = (await getRows("Properties")).find(
-      (p) => numVal(p.id, 0) === propertyId,
-    );
+    if (targetStatus === "On hold") {
+      if (curStatus === "Booked" || curStatus === "Sold") {
+        throw new UnitConflictError(
+          `Cannot place a ${curStatus} unit on hold.`,
+        );
+      }
+      const { clientId: resolvedClientId, lead } =
+        await resolveOrCreateBuyerLead({
+          clientId: input.clientId,
+          leadId: input.leadId,
+          actorId: input.actorId,
+          autoCreateForClient: false,
+        });
+      if (curStatus === "On hold") {
+        const existingLeadId = curUnit.buyerLeadId;
+        const existingClientId = curUnit.clientId;
+        if (lead && existingLeadId && lead.id !== existingLeadId) {
+          throw new UnitConflictError(
+            `Unit ${curUnit.unitNo} is already on hold for another buyer.`,
+          );
+        }
+        if (
+          resolvedClientId &&
+          existingClientId &&
+          resolvedClientId !== existingClientId
+        ) {
+          throw new UnitConflictError(
+            `Unit ${curUnit.unitNo} is already on hold for another buyer.`,
+          );
+        }
+        if (resolvedClientId && existingLeadId) {
+          const existingLead = await findLeadById(existingLeadId);
+          if (!existingLead || existingLead.clientId !== resolvedClientId) {
+            throw new UnitConflictError(
+              `Unit ${curUnit.unitNo} is already on hold for another buyer.`,
+            );
+          }
+        }
+        if (lead && existingClientId && lead.clientId !== existingClientId) {
+          throw new UnitConflictError(
+            `Unit ${curUnit.unitNo} is already on hold for another buyer.`,
+          );
+        }
+      }
+      const saved = await holdUnitLocked({
+        unitId: input.unitId,
+        targetStatus: "On hold",
+        holdExpiresAt: input.holdExpiresAt,
+        buyerLeadId: lead?.id ?? curUnit.buyerLeadId ?? undefined,
+        clientId: resolvedClientId ?? curUnit.clientId ?? undefined,
+        expectedLockVersion: curVer,
+      });
+      await addAudit(
+        input.actorId ?? null,
+        actor?.name || "System",
+        "Unit status synced",
+        `Unit ${saved.unitNo} → On hold.`,
+      );
+      return saved;
+    }
 
-    const resolvedClientId =
-      input.clientId !== undefined && input.clientId !== null
-        ? input.clientId
-        : intOrNull(leadRow.client_id);
+    if (targetStatus === "Booked") {
+      if (curStatus === "Sold") {
+        throw new UnitConflictError(
+          `Unit ${curUnit.unitNo} is already Sold.`,
+        );
+      }
+      if (!input.clientId && !input.leadId) {
+        throw new UnitStoreError(
+          "Select a buyer client or lead before booking a unit.",
+          400,
+        );
+      }
+      if (curStatus === "Booked") {
+        const preCheck = await resolveOrCreateBuyerLead({
+          clientId: input.clientId,
+          leadId: input.leadId,
+          actorId: input.actorId,
+          autoCreateForClient: false,
+        });
+        let sameBuyer =
+          (preCheck.lead !== null &&
+            curUnit.buyerLeadId !== null &&
+            curUnit.buyerLeadId === preCheck.lead.id) ||
+          (preCheck.clientId !== null &&
+            curUnit.clientId === preCheck.clientId);
+        if (
+          !sameBuyer &&
+          preCheck.clientId !== null &&
+          curUnit.clientId === null &&
+          curUnit.buyerLeadId !== null
+        ) {
+          const bookedLead = await findLeadById(curUnit.buyerLeadId);
+          if (bookedLead?.clientId === preCheck.clientId) {
+            sameBuyer = true;
+          }
+        }
+        if (!sameBuyer) {
+          throw new UnitConflictError(
+            `Unit ${curUnit.unitNo} is already booked for another buyer.`,
+          );
+        }
+        return curUnit;
+      }
+      const { clientId: resolvedClientId, lead } =
+        await resolveOrCreateBuyerLead({
+          clientId: input.clientId,
+          leadId: input.leadId,
+          actorId: input.actorId,
+          autoCreateForClient: true,
+        });
+      if (!lead) {
+        throw new UnitStoreError("Could not resolve buyer lead for booking.", 400);
+      }
 
-    const listPrice = numVal(cur.list_price, 0);
-    const curAgVal = numVal(cur.agreement_value, 0);
-    const propPrice = numVal(propRow?.price, 0);
-    const agreementValue =
-      input.agreementValue && input.agreementValue > 0
-        ? input.agreementValue
-        : curAgVal || listPrice || propPrice;
-    const basePrice = numVal(cur.base_price, 0) || listPrice || agreementValue;
+      const booked = await bookUnitLocked({
+        unitId: input.unitId,
+        leadId: lead.id,
+        clientId: resolvedClientId,
+        agreementValue: input.agreementValue,
+        expectedLockVersion: curVer,
+        actorId: input.actorId,
+      });
 
-    let quotationId = input.quotationId ?? null;
-    if (!quotationId) {
+      const prevStage = normalizeStage(lead.stage);
+      const bookedIdx = STAGES.indexOf("Booked");
+      const prevIdx = STAGES.indexOf(prevStage as (typeof STAGES)[number]);
+      if (
+        prevStage === "On hold" ||
+        (prevIdx !== -1 && prevIdx < bookedIdx)
+      ) {
+        await updateRowById("Leads", String(lead.id), {
+          stage: "Booked",
+          stage_updated_at: now,
+        });
+        await createStageChange({
+          leadId: lead.id,
+          fromStage: lead.stage,
+          toStage: "Booked",
+          reason: `Unit ${booked.unitNo} booked from Buyer Client workspace`,
+          actorId: input.actorId ?? null,
+          propertyId: booked.propertyId,
+          unitId: booked.id,
+        });
+      }
+
+      await createActivity({
+        leadId: lead.id,
+        clientId: resolvedClientId,
+        memberId: input.actorId ?? null,
+        kind: "event",
+        body: `Unit ${booked.unitNo} booked for ${lead.name} by ${actor?.name || "System"}.`,
+        status: "Recorded",
+        externalId: null,
+      });
+      await addAudit(
+        input.actorId ?? null,
+        actor?.name || "System",
+        "Unit status synced",
+        `Unit ${booked.unitNo} → Booked for ${lead.name}.`,
+      );
+      return booked;
+    }
+
+    if (targetStatus === "Sold") {
+      if (curStatus === "Sold") {
+        if (await isUnitOwnedByDifferentBuyer(curUnit, input)) {
+          throw new UnitConflictError(
+            `Unit ${curUnit.unitNo} is already sold to another buyer.`,
+          );
+        }
+        return curUnit;
+      }
+
+      if (curStatus === "Booked") {
+        if (await isUnitOwnedByDifferentBuyer(curUnit, input)) {
+          throw new UnitConflictError(
+            `Unit ${curUnit.unitNo} is booked for another buyer.`,
+          );
+        }
+
+        const sold = await sellUnitLocked({
+          unitId: input.unitId,
+          agreementValue: input.agreementValue,
+          expectedLockVersion: curVer,
+          actorId: input.actorId,
+        });
+
+        if (sold.buyerLeadId) {
+          const lead = await findLeadById(sold.buyerLeadId);
+          if (lead && normalizeStage(lead.stage) !== "Deal closed") {
+            await updateRowById("Leads", String(lead.id), {
+              stage: "Deal closed",
+              stage_updated_at: now,
+            });
+            await createStageChange({
+              leadId: lead.id,
+              fromStage: lead.stage,
+              toStage: "Deal closed",
+              reason: `Unit ${sold.unitNo} marked Sold from Buyer Client workspace`,
+              actorId: input.actorId ?? null,
+              propertyId: sold.propertyId,
+              unitId: sold.id,
+            });
+          }
+          await createActivity({
+            leadId: sold.buyerLeadId,
+            clientId: sold.clientId,
+            memberId: input.actorId ?? null,
+            kind: "event",
+            body: `Unit ${sold.unitNo} marked Sold by ${actor?.name || "System"}.`,
+            status: "Recorded",
+            externalId: null,
+          });
+        }
+        await addAudit(
+          input.actorId ?? null,
+          actor?.name || "System",
+          "Unit status synced",
+          `Unit ${sold.unitNo} → Sold.`,
+        );
+        return sold;
+      }
+
+      // Direct Available / On hold -> Sold in a single lock & single lock_version increment
+      if (!input.clientId && !input.leadId) {
+        throw new UnitStoreError(
+          "Select a buyer client or lead before marking a unit Sold.",
+          400,
+        );
+      }
+      const { clientId: resolvedClientId, lead } =
+        await resolveOrCreateBuyerLead({
+          clientId: input.clientId,
+          leadId: input.leadId,
+          actorId: input.actorId,
+          autoCreateForClient: true,
+        });
+      if (!lead) {
+        throw new UnitStoreError("Could not resolve buyer lead for sale.", 400);
+      }
+
+      const propertyId = numVal(cur.property_id, 0);
+      const propRow = (await getRows("Properties")).find(
+        (p) => numVal(p.id, 0) === propertyId,
+      );
+      const listPrice = numVal(cur.list_price, 0);
+      const curAgVal = numVal(cur.agreement_value, 0);
+      const propPrice = numVal(propRow?.price, 0);
+      const agreementValue =
+        input.agreementValue && input.agreementValue > 0
+          ? input.agreementValue
+          : curAgVal || listPrice || propPrice;
+      const basePrice =
+        numVal(cur.base_price, 0) || listPrice || agreementValue;
+
       const ref = `EST-Q-U${input.unitId}-${Date.now().toString(36).toUpperCase().slice(-5)}`;
       const { quotation } = await createQuotation(
         {
@@ -4738,7 +5886,7 @@ export async function bookUnitAtomic(input: {
           invoiceId: null,
           commissionInvoiceId: null,
           validUntil: null,
-          note: `Unit ${cur.unit_no || input.unitId} booking quotation`,
+          note: `Unit ${curUnit.unitNo || input.unitId} direct sale quotation`,
           createdById: input.actorId ?? null,
           unitId: input.unitId,
           basePrice,
@@ -4747,251 +5895,592 @@ export async function bookUnitAtomic(input: {
           {
             category: "Property",
             label: "Agreement value",
-            detail: `Unit ${cur.unit_no || input.unitId}`,
+            detail: `Unit ${curUnit.unitNo || input.unitId}`,
             amount: agreementValue,
             gstBps: 0,
             sortOrder: 0,
           },
         ],
       );
-      quotationId = quotation.id;
-    }
 
-    const now = new Date().toISOString();
-    const nextVer = curVer + 1;
-    const savedUnit = await updateRowById("Units", String(input.unitId), {
-      status: "Booked",
-      buyer_lead_id: input.leadId,
-      client_id: resolvedClientId ?? "",
-      quotation_id: quotationId ?? "",
-      booked_at: now,
-      agreement_value: agreementValue,
-      hold_expires_at: "",
-      lock_version: nextVer,
-      updated_at: now,
-    });
+      const savedUnit = await updateRowById("Units", String(input.unitId), {
+        status: "Sold",
+        buyer_lead_id: lead.id,
+        client_id: resolvedClientId ?? "",
+        quotation_id: quotation.id,
+        booked_at: now,
+        sold_at: now,
+        agreement_value: agreementValue,
+        hold_expires_at: "",
+        lock_version: curVer + 1,
+        updated_at: now,
+      });
 
-    await updateRowById("Leads", String(input.leadId), {
-      active_unit_id: input.unitId,
-      unit_id: input.unitId,
-      booking_date: now,
-    });
-
-    return rowToUnit(savedUnit ?? cur);
-  });
-}
-
-export async function sellUnitAtomic(input: {
-  unitId: number;
-  agreementValue?: number;
-  expectedLockVersion?: number;
-  actorId?: number | null;
-}): Promise<UnitView> {
-  return withSheetLock("tab:Units", async () => {
-    const unitRows = await getRows("Units");
-    const cur = unitRows.find((r) => numVal(r.id, 0) === input.unitId);
-    if (!cur) throw new UnitStoreError("Unit not found.", 404);
-
-    if ((cur.status || "").trim() !== "Booked") {
-      throw new UnitConflictError(
-        `Only a Booked unit can be marked Sold (current status: ${cur.status || "Available"}).`,
-      );
-    }
-
-    const curVer = Math.max(1, numVal(cur.lock_version, 1));
-    if (
-      input.expectedLockVersion !== undefined &&
-      input.expectedLockVersion !== null &&
-      curVer !== input.expectedLockVersion
-    ) {
-      throw new UnitConflictError(
-        `Unit lock version mismatch (expected ${input.expectedLockVersion}, found ${curVer}).`,
-      );
-    }
-
-    const now = new Date().toISOString();
-    const nextVer = curVer + 1;
-    const upd: Record<string, unknown> = {
-      status: "Sold",
-      sold_at: now,
-      lock_version: nextVer,
-      updated_at: now,
-    };
-    if (input.agreementValue && input.agreementValue > 0) {
-      upd.agreement_value = input.agreementValue;
-    }
-
-    const saved = await updateRowById("Units", String(input.unitId), upd);
-    const buyerLeadId = intOrNull(cur.buyer_lead_id);
-    if (buyerLeadId) {
-      await updateRowById("Leads", String(buyerLeadId), {
+      const prevStage = lead.stage;
+      await updateRowById("Leads", String(lead.id), {
+        active_unit_id: input.unitId,
+        unit_id: input.unitId,
+        booking_date: now,
         closed_at: now,
+        stage: "Deal closed",
+        stage_updated_at: now,
+      });
+      await createStageChange({
+        leadId: lead.id,
+        fromStage: prevStage,
+        toStage: "Deal closed",
+        reason: `Unit ${curUnit.unitNo} sold directly from Buyer Client workspace`,
+        actorId: input.actorId ?? null,
+        propertyId: propertyId > 0 ? propertyId : null,
+        unitId: input.unitId,
+      });
+      await createActivity({
+        leadId: lead.id,
+        clientId: resolvedClientId,
+        memberId: input.actorId ?? null,
+        kind: "event",
+        body: `Unit ${curUnit.unitNo} sold to ${lead.name} by ${actor?.name || "System"}.`,
+        status: "Recorded",
+        externalId: null,
+      });
+      await addAudit(
+        input.actorId ?? null,
+        actor?.name || "System",
+        "Unit status synced",
+        `Unit ${curUnit.unitNo} → Sold to ${lead.name}.`,
+      );
+      return rowToUnit(savedUnit ?? cur);
+    }
+
+    // targetStatus === "Available"
+    if (curStatus === "Available") {
+      return curUnit;
+    }
+    if (curStatus === "On hold") {
+      const saved = await holdUnitLocked({
+        unitId: input.unitId,
+        targetStatus: "Available",
+        expectedLockVersion: curVer,
+      });
+      await addAudit(
+        input.actorId ?? null,
+        actor?.name || "System",
+        "Unit status synced",
+        `Unit ${saved.unitNo} → Available (hold cleared).`,
+      );
+      return saved;
+    }
+    if (curStatus === "Booked") {
+      const reason =
+        (input.reason || "").trim() || "Released from Buyer Client workspace";
+      return releaseUnitLocked({
+        unitId: input.unitId,
+        reason,
+        expectedLockVersion: curVer,
+        actorId: input.actorId,
       });
     }
-
-    return rowToUnit(saved ?? cur);
+    // curStatus === "Sold"
+    if (!input.allowFromSold) {
+      throw new UnitStoreError(
+        "Only Master can reverse a Sold unit back to Available.",
+        403,
+      );
+    }
+    const reason = (input.reason || "").trim();
+    if (reason.length < 5) {
+      throw new UnitStoreError(
+        "Reason for reversing a Sold unit must be at least 5 characters.",
+        400,
+      );
+    }
+    return releaseUnitLocked({
+      unitId: input.unitId,
+      reason,
+      expectedLockVersion: curVer,
+      actorId: input.actorId,
+      allowFromSold: true,
+    });
   });
 }
 
-export async function releaseUnitAtomic(input: {
-  unitId: number;
-  reason: string;
-  expectedLockVersion?: number;
-  actorId?: number | null;
-}): Promise<UnitView> {
-  const reason = String(input.reason ?? "").trim();
-  if (reason.length < 5) {
+export interface CreatePropertyWithUnitsInput {
+  property: {
+    name: string;
+    projectName?: string;
+    category: string;
+    type: string;
+    location: string;
+    city: string;
+    developerId?: number | null;
+    reraNumber?: string;
+    phase?: string;
+    possession?: string;
+    price: number;
+    beds: number;
+    baths: number;
+    area: number;
+    carpetArea: number;
+    description: string;
+    image: string;
+    available: boolean;
+    totalFloors: number;
+    amenities: string[];
+    paymentMilestones: PaymentMilestone[];
+    floorPlan: FloorPlanEntry[];
+  };
+  units: Array<{
+    unitNo: string;
+    tower: string;
+    floor: string;
+    category: string;
+    type: string;
+    config: string;
+    carpetSqft: number;
+    superBuiltupArea: number;
+    facing: string;
+    basePrice: number;
+    floorRise: number;
+    plcAmount: number;
+    otherCharges: number;
+    listPrice: number;
+    status: UnitStatus;
+    description: string;
+    amenities: string[];
+    paymentMilestones: PaymentMilestone[];
+    notes: string;
+    buyerLeadId: number | null;
+    clientId: number | null;
+    agreementValue: number;
+    holdExpiresAt: string;
+  }>;
+  actorId: number | null;
+  actorName: string;
+}
+
+export async function createPropertyWithUnits(
+  input: CreatePropertyWithUnitsInput,
+): Promise<{ property: PropertyRow; units: UnitView[] }> {
+  const { property: pIn, units: unitsIn, actorId, actorName } = input;
+  if (!unitsIn.length || unitsIn.length > 500) {
     throw new UnitStoreError(
-      "Release reason must be at least 5 characters.",
+      "Provide between 1 and 500 units.",
       400,
     );
   }
 
-  return withSheetLock("tab:Units", async () => {
-    const unitRows = await getRows("Units");
-    const cur = unitRows.find((r) => numVal(r.id, 0) === input.unitId);
-    if (!cur) throw new UnitStoreError("Unit not found.", 404);
-
-    if ((cur.status || "").trim() !== "Booked") {
+  // Upfront duplicate check on (tower, unitNo)
+  const seenKeys = new Set<string>();
+  for (const u of unitsIn) {
+    const key = `${u.tower.trim().toLowerCase()}::${u.unitNo.trim().toLowerCase()}`;
+    if (seenKeys.has(key)) {
       throw new UnitConflictError(
-        `Only a Booked unit can be released (current status: ${cur.status || "Available"}).`,
+        `Duplicate unit ${u.unitNo}${u.tower ? ` (${u.tower})` : ""} in property payload.`,
       );
     }
+    seenKeys.add(key);
+  }
 
-    const curVer = Math.max(1, numVal(cur.lock_version, 1));
-    if (
-      input.expectedLockVersion !== undefined &&
-      input.expectedLockVersion !== null &&
-      curVer !== input.expectedLockVersion
-    ) {
-      throw new UnitConflictError(
-        `Unit lock version mismatch (expected ${input.expectedLockVersion}, found ${curVer}).`,
+  // Upfront buyer presence & existence validation before any sheet write
+  for (const u of unitsIn) {
+    if ((u.status === "Booked" || u.status === "Sold") && !u.buyerLeadId && !u.clientId) {
+      throw new UnitStoreError(
+        `Unit ${u.unitNo} is marked ${u.status} and requires a buyer client or lead.`,
+        400,
       );
     }
+    if (u.buyerLeadId) {
+      const lead = await findLeadById(u.buyerLeadId);
+      if (!lead) throw new UnitStoreError("Buyer lead not found.", 404);
+    }
+    if (u.clientId) {
+      const client = await findClientById(u.clientId);
+      if (!client) throw new UnitStoreError("Buyer client not found.", 404);
+    }
+  }
 
-    const quotationId = intOrNull(cur.quotation_id);
-    const now = new Date().toISOString();
+  return withSheetLock("tab:Properties", () =>
+    withSheetLock("tab:Units", async () => {
+      const now = new Date().toISOString();
+      let createdPropertyId: number | null = null;
+      const createdUnitIds: number[] = [];
+      const createdDetailIds: number[] = [];
+      const createdQuotationIds: number[] = [];
+      const createdLeadIds: number[] = [];
+      const createdDealTaskIds: number[] = [];
 
-    if (quotationId) {
-      const foundQuote = await findQuotationById(quotationId);
-      if (foundQuote) {
-        const { invoices } = await listInvoices();
-        const linkedIds = [
-          foundQuote.quotation.invoiceId,
-          foundQuote.quotation.commissionInvoiceId,
-        ].filter((x): x is number => typeof x === "number" && x > 0);
+      try {
+        // 0. Resolve/auto-create buyers inside try block so rollback cleans up any new Leads/DealTasks
+        const leadCacheByClient = new Map<number, LeadRow>();
+        const resolvedBuyers: Array<{
+          clientId: number | null;
+          lead: LeadRow | null;
+        }> = [];
 
-        const activeInvoice = invoices.find(
-          (inv) => linkedIds.includes(inv.id) && inv.status !== "Cancelled",
+        for (const u of unitsIn) {
+          if (u.status === "Booked" || u.status === "Sold") {
+            if (!u.buyerLeadId && u.clientId && leadCacheByClient.has(u.clientId)) {
+              resolvedBuyers.push({
+                clientId: u.clientId,
+                lead: leadCacheByClient.get(u.clientId)!,
+              });
+            } else {
+              const resolved = await resolveOrCreateBuyerLead({
+                clientId: u.clientId,
+                leadId: u.buyerLeadId,
+                actorId,
+                autoCreateForClient: true,
+              });
+              if (resolved.createdLeadId) {
+                createdLeadIds.push(resolved.createdLeadId);
+              }
+              if (resolved.createdDealTaskId) {
+                createdDealTaskIds.push(resolved.createdDealTaskId);
+              }
+              if (!resolved.lead) {
+                throw new UnitStoreError(
+                  `Could not resolve buyer lead for unit ${u.unitNo}.`,
+                  400,
+                );
+              }
+              if (resolved.clientId) {
+                leadCacheByClient.set(resolved.clientId, resolved.lead);
+              }
+              resolvedBuyers.push({
+                clientId: resolved.clientId,
+                lead: resolved.lead,
+              });
+            }
+          } else if (u.status === "On hold" && (u.buyerLeadId || u.clientId)) {
+            const resolved = await resolveOrCreateBuyerLead({
+              clientId: u.clientId,
+              leadId: u.buyerLeadId,
+              actorId,
+              autoCreateForClient: false,
+            });
+            resolvedBuyers.push({
+              clientId: resolved.clientId,
+              lead: resolved.lead,
+            });
+          } else {
+            resolvedBuyers.push({ clientId: null, lead: null });
+          }
+        }
+        // 1. Create Property row
+        const propRows = await getRows("Properties");
+        const propertyId = nextNumericId(propRows);
+        const propertyRecord: PropertyRow = {
+          id: propertyId,
+          name: pIn.name,
+          projectName: pIn.projectName || pIn.name,
+          category: pIn.category,
+          type: pIn.type,
+          location: pIn.location,
+          city: pIn.city,
+          developerId: pIn.developerId ?? null,
+          reraNumber: pIn.reraNumber || "",
+          phase: pIn.phase || "",
+          possession: pIn.possession || "",
+          price: pIn.price,
+          beds: pIn.beds,
+          baths: pIn.baths,
+          area: pIn.area,
+          carpetArea: pIn.carpetArea,
+          description: pIn.description,
+          image: pIn.image,
+          available: pIn.available,
+          totalFloors: pIn.totalFloors,
+          amenities: pIn.amenities,
+          paymentMilestones: pIn.paymentMilestones,
+          floorPlan: pIn.floorPlan,
+        };
+        await appendRow("Properties", {
+          ...propertyToSheetRecord(propertyRecord),
+          created_at: now,
+        });
+        createdPropertyId = propertyId;
+
+        // 2. Prepare Units, UnitDetails, Quotations, StageChanges, Activities, Leads
+        const [unitRows, detailRows, quoteRows, stageRows, activityRows] =
+          await Promise.all([
+            getRows("Units"),
+            getRows("UnitDetails"),
+            getRows("Quotations"),
+            getRows("StageChanges"),
+            getRows("Activities"),
+          ]);
+
+        let nextUnitId = nextNumericId(unitRows);
+        let nextDetailId = nextNumericId(detailRows);
+        let nextQuoteId = nextNumericId(quoteRows);
+        let nextStageId = nextNumericId(stageRows);
+        let nextActivityId = nextNumericId(activityRows);
+
+        const unitInserts: Record<string, unknown>[] = [];
+        const createdUnits: UnitView[] = [];
+        const detailInserts: Record<string, unknown>[] = [];
+        const quotationInserts: Record<string, unknown>[] = [];
+        const stageInserts: Record<string, unknown>[] = [];
+        const activityInserts: Record<string, unknown>[] = [];
+        const leadUpdatesById = new Map<string, Record<string, unknown>>();
+
+        unitsIn.forEach((u, idx) => {
+          const unitId = nextUnitId++;
+          createdUnitIds.push(unitId);
+
+          const detailId = nextDetailId++;
+          createdDetailIds.push(detailId);
+
+          const buyer = resolvedBuyers[idx];
+          const componentSum =
+            u.basePrice + u.floorRise + u.plcAmount + u.otherCharges;
+          const listPrice =
+            u.listPrice > 0 ? u.listPrice : componentSum > 0 ? componentSum : pIn.price;
+          const agreementValue =
+            u.status === "Booked" || u.status === "Sold"
+              ? u.agreementValue > 0
+                ? u.agreementValue
+                : listPrice
+              : 0;
+
+          let quotationId: number | null = null;
+          if (u.status === "Booked" || u.status === "Sold") {
+            quotationId = nextQuoteId++;
+            createdQuotationIds.push(quotationId);
+            const ref = `EST-Q-U${unitId}-${Date.now().toString(36).toUpperCase().slice(-5)}`;
+            const qItems: QuotationItemRow[] = [
+              {
+                id: quotationId * 1000 + 1,
+                quotationId,
+                category: "Property",
+                label: "Agreement value",
+                detail: `Unit ${u.unitNo}`,
+                amount: agreementValue,
+                gstBps: 0,
+                sortOrder: 0,
+              },
+            ];
+            quotationInserts.push(
+              quotationToSheetRecord(
+                {
+                  id: quotationId,
+                  reference: ref,
+                  clientId: buyer.clientId ?? 0,
+                  propertyId,
+                  lenderId: null,
+                  vertical: "Real estate",
+                  status: "Accepted",
+                  propertyValue: agreementValue,
+                  loanAmount: 0,
+                  subtotal: agreementValue,
+                  taxTotal: 0,
+                  grandTotal: agreementValue,
+                  cashRequirement: agreementValue,
+                  invoiceNumber: "",
+                  invoiceId: null,
+                  commissionInvoiceId: null,
+                  validUntil: null,
+                  note: `Unit ${u.unitNo} initial ${u.status.toLowerCase()} quotation`,
+                  createdById: actorId,
+                  createdAt: now,
+                  updatedAt: now,
+                  unitId,
+                  basePrice: u.basePrice || listPrice || agreementValue,
+                },
+                qItems,
+              ),
+            );
+
+            if (buyer.lead) {
+              const targetStage =
+                u.status === "Sold" ? "Deal closed" : "Booked";
+              leadUpdatesById.set(String(buyer.lead.id), {
+                active_unit_id: unitId,
+                unit_id: unitId,
+                booking_date: now,
+                ...(u.status === "Sold" ? { closed_at: now } : {}),
+                stage: targetStage,
+                stage_updated_at: now,
+              });
+              stageInserts.push({
+                id: nextStageId++,
+                lead_id: buyer.lead.id,
+                from_stage: buyer.lead.stage,
+                to_stage: targetStage,
+                reason: `Unit ${u.unitNo} created as ${u.status}`,
+                actor_id: actorId ?? "",
+                created_at: now,
+                note: "",
+                next_followup_at: "",
+                property_id: propertyId,
+                unit_id: unitId,
+                checklist_json: "",
+                duration_hours: "",
+              });
+              activityInserts.push({
+                id: nextActivityId++,
+                client_id: buyer.clientId ?? "",
+                lead_id: buyer.lead.id,
+                member_id: actorId ?? "",
+                type: "event",
+                summary: `Unit ${u.unitNo} (${propertyRecord.projectName}) marked ${u.status} for ${buyer.lead.name} by ${actorName}.`,
+                created_at: now,
+                status: "Recorded",
+                external_id: "",
+              });
+            }
+          }
+
+          const unitRec: Record<string, unknown> = {
+            id: unitId,
+            property_id: propertyId,
+            developer_id: pIn.developerId ?? "",
+            agreement_id: "",
+            unit_no: u.unitNo,
+            tower: u.tower,
+            floor: u.floor,
+            config: u.config,
+            carpet_sqft: u.carpetSqft || "",
+            list_price: listPrice || "",
+            status: u.status,
+            buyer_lead_id: buyer.lead?.id ?? "",
+            booked_at:
+              u.status === "Booked" || u.status === "Sold" ? now : "",
+            sold_at: u.status === "Sold" ? now : "",
+            agreement_value: agreementValue || "",
+            commission_status: "",
+            commission_amount: "",
+            notes: u.notes || "",
+            created_at: now,
+            updated_at: now,
+            project_name: propertyRecord.projectName,
+            rera_number: propertyRecord.reraNumber,
+            super_builtup_area: u.superBuiltupArea || "",
+            facing: u.facing,
+            base_price: u.basePrice || "",
+            floor_rise: u.floorRise || "",
+            plc_amount: u.plcAmount || "",
+            other_charges: u.otherCharges || "",
+            client_id: buyer.clientId ?? "",
+            quotation_id: quotationId ?? "",
+            hold_expires_at:
+              u.status === "On hold" ? u.holdExpiresAt || "" : "",
+            collection_milestone: "None",
+            collection_verified_at: "",
+            collection_verified_by: "",
+            lock_version: 1,
+          };
+          unitInserts.push(unitRec);
+          createdUnits.push({
+            ...rowToUnit(
+              Object.fromEntries(
+                Object.entries(unitRec).map(([k, v]) => [
+                  k,
+                  v === undefined || v === null ? "" : String(v),
+                ]),
+              ),
+            ),
+            category: u.category || pIn.category,
+            type: u.type || pIn.type,
+            description: u.description || u.notes || pIn.description,
+            amenities: u.amenities.length ? u.amenities : pIn.amenities,
+            paymentMilestones: u.paymentMilestones.length
+              ? u.paymentMilestones
+              : pIn.paymentMilestones,
+            interestedCount: 0,
+            interestedBuyers: [],
+          });
+
+          detailInserts.push({
+            id: detailId,
+            unit_id: unitId,
+            category: u.category || pIn.category,
+            type: u.type || pIn.type,
+            description: u.description || u.notes || "",
+            amenities: JSON.stringify(
+              u.amenities.length ? u.amenities : pIn.amenities,
+            ),
+            payment_milestones_json: JSON.stringify(
+              u.paymentMilestones.length
+                ? u.paymentMilestones
+                : pIn.paymentMilestones,
+            ),
+            updated_at: now,
+          });
+        });
+
+        await appendRows("Units", unitInserts);
+        await withSheetLock("tab:UnitDetails", () =>
+          appendRows("UnitDetails", detailInserts),
         );
-        if (activeInvoice) {
-          throw new UnitConflictError(
-            `Cannot release unit: linked quotation ${foundQuote.quotation.reference} has active invoice ${activeInvoice.number}. Cancel the invoice first.`,
+        if (quotationInserts.length > 0) {
+          await withSheetLock("tab:Quotations", () =>
+            appendRows("Quotations", quotationInserts),
           );
         }
+        if (stageInserts.length > 0) {
+          await withSheetLock("tab:StageChanges", () =>
+            appendRows("StageChanges", stageInserts),
+          );
+        }
+        if (activityInserts.length > 0) {
+          await withSheetLock("tab:Activities", () =>
+            appendRows("Activities", activityInserts),
+          );
+        }
+        if (leadUpdatesById.size > 0) {
+          await updateRowsByIds("Leads", leadUpdatesById);
+        }
 
-        await updateQuotation(quotationId, {
-          status: "Cancelled",
-          updatedAt: now,
-        });
+        await addAudit(
+          actorId,
+          actorName,
+          "Property & units created",
+          `${propertyRecord.name} (#${propertyId}) created with ${createdUnits.length} units across ${pIn.totalFloors} floors.`,
+        );
+
+        return { property: propertyRecord, units: createdUnits };
+      } catch (err) {
+        // Best-effort rollback in reverse order
+        if (createdQuotationIds.length > 0) {
+          const qSet = new Set(createdQuotationIds);
+          await deleteRowsWhere("Quotations", (r) =>
+            qSet.has(numVal(r.id, 0)),
+          ).catch(() => 0);
+        }
+        if (createdDetailIds.length > 0) {
+          const dSet = new Set(createdDetailIds);
+          await deleteRowsWhere("UnitDetails", (r) =>
+            dSet.has(numVal(r.id, 0)),
+          ).catch(() => 0);
+        }
+        if (createdUnitIds.length > 0) {
+          const uSet = new Set(createdUnitIds);
+          await deleteRowsWhere("Units", (r) =>
+            uSet.has(numVal(r.id, 0)),
+          ).catch(() => 0);
+        }
+        if (createdPropertyId !== null) {
+          await deleteRowById("Properties", String(createdPropertyId)).catch(
+            () => false,
+          );
+        }
+        if (createdDealTaskIds.length > 0) {
+          const dtSet = new Set(createdDealTaskIds);
+          await withSheetLock("tab:DealTasks", () =>
+            deleteRowsWhere("DealTasks", (r) => dtSet.has(numVal(r.id, 0))),
+          ).catch(() => 0);
+        }
+        if (createdLeadIds.length > 0) {
+          const lSet = new Set(createdLeadIds);
+          await withSheetLock("tab:Leads", () =>
+            deleteRowsWhere("Leads", (r) => lSet.has(numVal(r.id, 0))),
+          ).catch(() => 0);
+        }
+        throw err;
       }
-    }
-
-    const nextVer = curVer + 1;
-    const buyerLeadId = intOrNull(cur.buyer_lead_id);
-    const clientId = intOrNull(cur.client_id);
-
-    const saved = await updateRowById("Units", String(input.unitId), {
-      status: "Available",
-      buyer_lead_id: "",
-      client_id: "",
-      quotation_id: "",
-      booked_at: "",
-      sold_at: "",
-      agreement_value: "",
-      agreement_id: "",
-      commission_status: "",
-      commission_amount: "",
-      hold_expires_at: "",
-      collection_milestone: "None",
-      collection_verified_at: "",
-      collection_verified_by: "",
-      lock_version: nextVer,
-      updated_at: now,
-    });
-
-    if (buyerLeadId) {
-      await updateRowById("Leads", String(buyerLeadId), {
-        active_unit_id: "",
-        unit_id: "",
-        booking_date: "",
-      });
-    }
-
-    const actor = input.actorId ? await findMemberById(input.actorId) : null;
-    await addAudit(
-      input.actorId ?? null,
-      actor?.name || "System",
-      "Unit released",
-      `Unit ${cur.unit_no || input.unitId} released back to Available. Reason: ${reason}`,
-    );
-
-    if (buyerLeadId) {
-      await createActivity({
-        leadId: buyerLeadId,
-        clientId,
-        memberId: input.actorId ?? null,
-        kind: "event",
-        body: `Unit ${cur.unit_no || input.unitId} booking released. Reason: ${reason}`,
-        status: "Recorded",
-        externalId: null,
-      });
-    }
-
-    return rowToUnit(saved ?? cur);
-  });
-}
-
-export async function holdUnitAtomic(input: {
-  unitId: number;
-  holdExpiresAt?: string;
-  expectedLockVersion?: number;
-}): Promise<UnitView> {
-  return withSheetLock("tab:Units", async () => {
-    const unitRows = await getRows("Units");
-    const cur = unitRows.find((r) => numVal(r.id, 0) === input.unitId);
-    if (!cur) throw new UnitStoreError("Unit not found.", 404);
-
-    const status = (cur.status || "Available").trim();
-    if (status !== "Available" && status !== "On hold") {
-      throw new UnitConflictError(
-        `Cannot hold or unhold a unit with status ${status}.`,
-      );
-    }
-
-    const curVer = Math.max(1, numVal(cur.lock_version, 1));
-    if (
-      input.expectedLockVersion !== undefined &&
-      input.expectedLockVersion !== null &&
-      curVer !== input.expectedLockVersion
-    ) {
-      throw new UnitConflictError(
-        `Unit lock version mismatch (expected ${input.expectedLockVersion}, found ${curVer}).`,
-      );
-    }
-
-    const nextStatus = status === "Available" ? "On hold" : "Available";
-    const now = new Date().toISOString();
-    const saved = await updateRowById("Units", String(input.unitId), {
-      status: nextStatus,
-      hold_expires_at:
-        nextStatus === "On hold" ? (input.holdExpiresAt || "") : "",
-      lock_version: curVer + 1,
-      updated_at: now,
-    });
-
-    return rowToUnit(saved ?? cur);
-  });
+    }),
+  );
 }
 
 export async function verifyUnitMilestoneAtomic(input: {

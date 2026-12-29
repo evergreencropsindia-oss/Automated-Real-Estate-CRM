@@ -36,6 +36,18 @@ export interface Lead {
   closedAt?: string | null;
 }
 
+export interface PaymentMilestone {
+  label: string;
+  percentage: number;
+  dueStage: string;
+}
+
+export interface FloorPlanEntry {
+  floor: string;
+  tower?: string;
+  unitCount: number;
+}
+
 export interface Property {
   id: number;
   name: string;
@@ -56,6 +68,10 @@ export interface Property {
   phase: string;
   carpetArea: number;
   possession: string;
+  totalFloors?: number;
+  amenities?: string[];
+  paymentMilestones?: PaymentMilestone[];
+  floorPlan?: FloorPlanEntry[];
 }
 
 export interface Visit {

@@ -1,5 +1,5 @@
 import type { Workspace } from "./model";
-import { adminPermission, defaultPermission } from "./permissions";
+import { effectiveRolePermission } from "./permissions";
 import {
   ALL_SHEET_TABS,
   batchGetRows,
@@ -46,15 +46,18 @@ import {
 
   rowToStageChange,
   rowToTask,
+  rowToUnitDetail,
+  rowToUnitInterest,
   rowToVaultDocument,
   rowToVisit,
   type FinanceEventRow,
   type PartnerProfileRow,
+  type UnitDetailRow,
   type WorksheetDeliveryRow,
   type WorksheetRow,
 } from "./sheets-store";
 import { vaultConfigured } from "./vault";
-import { rowToUnit } from "./units-model";
+import { rowToUnit, type UnitInterest } from "./units-model";
 import type { LeadExtra } from "./operations-store";
 
 // Read all relational tabs in 1 batchGet call, intentionally excluding BlobChunks
@@ -155,17 +158,14 @@ export async function loadWorkspaceFromSheets(
     [],
   );
 
-  const fallbackPerms =
-    currentMember.role === "Admin"
-      ? adminPermission()
-      : defaultPermission(currentMember.role);
-  const perms =
-    currentMember.role === "Admin"
-      ? adminPermission()
-      : permissionsByRole.find((r) => r.role === currentMember.role) ||
-        fallbackPerms;
+  const perms = effectiveRolePermission(
+    currentMember.role,
+    permissionsByRole.find((r) => r.role === currentMember.role),
+  );
 
   const scoped = currentMember.role !== "Admin";
+  const effectiveViewAllClients =
+    perms.viewAllClients && currentMember.role !== "Channel Partner";
 
   const allLeads = (raw.Leads ?? [])
     .map((r, i) => rowToLead(r, i, currentMember.id))
@@ -190,7 +190,7 @@ export async function loadWorkspaceFromSheets(
   const allClients = (raw.Clients ?? [])
     .map((r, i) => rowToClient(r, i))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const clients = perms.viewAllClients
+  const clients = effectiveViewAllClients
     ? allClients
     : allClients.filter((c) => c.ownerId === currentMember.id);
   const clientIds = new Set(clients.map((c) => c.id));
@@ -306,7 +306,7 @@ export async function loadWorkspaceFromSheets(
     ? (raw.Tasks ?? [])
         .map((r, i) => rowToTask(r, i))
         .filter((t) =>
-          perms.viewAllClients
+          effectiveViewAllClients
             ? (t.clientId !== null && clientIds.has(t.clientId)) ||
               t.assigneeId === currentMember.id ||
               t.assigneeId === null
@@ -341,20 +341,101 @@ export async function loadWorkspaceFromSheets(
     ? allReraProjects
     : allReraProjects.slice(0, 200);
 
-  const units =
+  const hasUnitAccess =
     perms.manageInventory ||
     perms.manageCommission ||
-    perms.viewAllClients ||
+    effectiveViewAllClients ||
     perms.bookVisits ||
-    perms.closeDeals
-      ? (raw.Units ?? []).map((r, i) => rowToUnit(r, i)).map((u) => {
-          if (perms.manageCommission || perms.viewFinancials) return u;
-          const safe = { ...u, commissionAmount: 0, commissionStatus: "" };
-          // Another person's buyer and deal value stay private.
-          if (perms.viewAllClients || (u.buyerLeadId !== null && leadIds.has(u.buyerLeadId))) return safe;
-          return { ...safe, buyerLeadId: null, clientId: null, quotationId: null, agreementValue: 0, notes: "" };
-        })
-      : [];
+    perms.closeDeals;
+
+  const propertyById = new Map(properties.map((p) => [p.id, p]));
+  const unitDetailsByUnitId = new Map<number, UnitDetailRow>();
+  if (hasUnitAccess) {
+    (raw.UnitDetails ?? []).forEach((r, i) => {
+      const det = rowToUnitDetail(r, i);
+      if (det.unitId > 0) unitDetailsByUnitId.set(det.unitId, det);
+    });
+  }
+
+  const clientById = new Map(allClients.map((c) => [c.id, c]));
+  const leadById = new Map(allLeads.map((l) => [l.id, l]));
+  const activeInterestsByUnitId = new Map<number, UnitInterest[]>();
+  if (hasUnitAccess) {
+    (raw.UnitInterests ?? []).forEach((r, i) => {
+      const entry = rowToUnitInterest(r, i);
+      if (entry.unitId <= 0 || entry.status !== "Interested") return;
+      const client = entry.clientId ? clientById.get(entry.clientId) : undefined;
+      const lead = entry.leadId ? leadById.get(entry.leadId) : undefined;
+      const enriched: UnitInterest = {
+        ...entry,
+        buyerName: client?.name || lead?.name || "Buyer",
+        buyerPhone: client?.phone || lead?.phone || "",
+      };
+      const list = activeInterestsByUnitId.get(entry.unitId);
+      if (list) list.push(enriched);
+      else activeInterestsByUnitId.set(entry.unitId, [enriched]);
+    });
+  }
+
+  const units = hasUnitAccess
+    ? (raw.Units ?? []).map((r, i) => rowToUnit(r, i)).map((u) => {
+        const canSeeFinancial =
+          (perms.manageCommission || perms.viewFinancials) &&
+          currentMember.role !== "Channel Partner";
+        const canSeeBuyer =
+          canSeeFinancial ||
+          effectiveViewAllClients ||
+          (u.buyerLeadId !== null && leadIds.has(u.buyerLeadId)) ||
+          (u.clientId !== null && clientIds.has(u.clientId));
+        const scopedUnit = canSeeFinancial
+          ? u
+          : {
+              ...u,
+              commissionAmount: 0,
+              commissionStatus: "",
+              ...(canSeeBuyer
+                ? {}
+                : {
+                    buyerLeadId: null,
+                    clientId: null,
+                    quotationId: null,
+                    agreementValue: 0,
+                    notes: "",
+                  }),
+            };
+
+        const prop = propertyById.get(scopedUnit.propertyId);
+        const det = unitDetailsByUnitId.get(scopedUnit.id);
+        const unitInterests = activeInterestsByUnitId.get(scopedUnit.id) ?? [];
+        const scopedInterests = effectiveViewAllClients
+          ? unitInterests
+          : unitInterests.filter((entry) => {
+              if (entry.clientId !== null || entry.leadId !== null) {
+                return (
+                  (entry.clientId !== null && clientIds.has(entry.clientId)) ||
+                  (entry.leadId !== null && leadIds.has(entry.leadId))
+                );
+              }
+              return entry.memberId === currentMember.id;
+            });
+
+        return {
+          ...scopedUnit,
+          category: det?.category || prop?.category || "Residential",
+          type: det?.type || prop?.type || "Apartment",
+          description:
+            det?.description || scopedUnit.notes || prop?.description || "",
+          amenities: det?.amenities?.length
+            ? det.amenities
+            : (prop?.amenities ?? []),
+          paymentMilestones: det?.paymentMilestones?.length
+            ? det.paymentMilestones
+            : (prop?.paymentMilestones ?? []),
+          interestedCount: unitInterests.length,
+          interestedBuyers: scopedInterests,
+        };
+      })
+    : [];
   const reraImports = perms.manageRera
     ? (raw.ReraImports ?? [])
         .map((r) => ({
@@ -414,7 +495,7 @@ export async function loadWorkspaceFromSheets(
       ? parsedInvoices
           .map((x) => x.invoice)
           .filter((inv) =>
-            perms.viewAllClients
+            effectiveViewAllClients
               ? true
               : (inv.clientId !== null && clientIds.has(inv.clientId)) ||
                 inv.createdById === currentMember.id,
@@ -445,7 +526,7 @@ export async function loadWorkspaceFromSheets(
   const dealTasks = (raw.DealTasks ?? [])
     .map((r, i) => rowToDealTask(r, i))
     .filter((d) =>
-      perms.viewAllClients
+      effectiveViewAllClients
         ? leadIds.size > 0
           ? leadIds.has(d.leadId)
           : true

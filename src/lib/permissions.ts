@@ -228,6 +228,35 @@ export function adminPermission(role = "Admin"): Permission {
     ...Object.fromEntries(PERMISSION_KEYS.map((k) => [k, true])),
   } as Permission;
 }
+export function effectiveRolePermission(
+  role: string,
+  stored?: Permission | null,
+): Permission {
+  if (role === "Admin") return adminPermission(role);
+  const base: Permission = stored ? { ...stored } : defaultPermission(role);
+  if (role === "Channel Partner") {
+    return {
+      ...base,
+      viewAllClients: false,
+      assignClients: false,
+      manageInventory: false,
+      closeDeals: false,
+      viewFinancials: false,
+      manageCommission: false,
+      deleteFinance: false,
+      manageBilling: false,
+      manageSettings: false,
+      manageTeam: false,
+      manageAccess: false,
+      manageBusiness: false,
+      manageRera: false,
+      manageLenders: false,
+      reviewDocuments: false,
+      sendWorksheet: false,
+    };
+  }
+  return base;
+}
 export const permissionLabel = (key: string) =>
   PERMISSION_GROUPS.flatMap((g) => g.items).find((i) => i.key === key)?.label ??
   key;

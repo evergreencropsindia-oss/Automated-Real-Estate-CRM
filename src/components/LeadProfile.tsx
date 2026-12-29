@@ -1,4 +1,5 @@
 "use client";
+import { inr } from "@/lib/finance-model";
 import {
   STAGES,
   dateLabel,
@@ -9,23 +10,32 @@ import {
   stageLabel,
   timeLabel,
 } from "@/lib/model";
+import type { UnitStatus, UnitView } from "@/lib/units-model";
 import {
   ArrowRight,
   ArrowUpRight,
+  Award,
   BedDouble,
   Building2,
   CalendarDays,
   Check,
   ChevronDown,
   FileText,
+  Heart,
+  HeartOff,
   History,
+  KeyRound,
+  Lock,
   Mail,
   MapPin,
   Maximize,
   MessageCircle,
+  PauseCircle,
   Pencil,
   Phone,
+  RotateCcw,
   Send,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Wallet,
@@ -33,6 +43,7 @@ import {
 import { useState } from "react";
 import { useCRM } from "./context";
 import LeadTimeline, { StageStepper } from "./LeadTimeline";
+import { effectiveUnitPrice, unitStatusTone } from "./partners/UnitDialogs";
 import { StageTransitionModal } from "./TimelineModals";
 import { Avatar, Empty, Modal, Source } from "./ui";
 
@@ -53,6 +64,195 @@ export default function LeadProfile({ id }: { id: number }) {
   );
   const changes = data.stageChanges.filter((s) => s.leadId === id);
   const extra = data.operations.leadExtras[id];
+  const isChannelPartner = data.currentMember.role === "Channel Partner";
+  const canSyncPrimary =
+    !isChannelPartner &&
+    (data.permissions.manageInventory || data.permissions.closeDeals);
+  const canReverseSold =
+    !isChannelPartner &&
+    (data.permissions.manageCommission || data.currentMember.role === "Admin");
+  const canMarkInterest =
+    data.permissions.manageInventory ||
+    data.permissions.closeDeals ||
+    data.permissions.bookVisits ||
+    data.permissions.viewAllClients;
+
+  const isLeadInterested = (u: UnitView) =>
+    (u.interestedBuyers ?? []).find(
+      (ib) =>
+        ib.leadId === lead.id ||
+        (lead.clientId !== null && ib.clientId === lead.clientId),
+    );
+
+  const leadLinkedUnits = data.operations.units.filter(
+    (u) =>
+      Boolean(isLeadInterested(u)) ||
+      u.buyerLeadId === lead.id ||
+      (lead.clientId !== null && u.clientId === lead.clientId),
+  );
+
+  const syncLeadUnitStatus = (u: UnitView, status: UnitStatus) =>
+    act("unit.syncStatus", {
+      unitId: u.id,
+      status,
+      leadId: lead.id,
+      clientId: lead.clientId ?? undefined,
+      agreementValue:
+        status === "Booked" || status === "Sold"
+          ? u.agreementValue || effectiveUnitPrice(u) || undefined
+          : undefined,
+      reason:
+        status === "Available"
+          ? `Released for ${lead.name} from Lead profile`
+          : undefined,
+      expectedLockVersion: u.lockVersion,
+    });
+
+  const renderUnitSyncRow = (u: UnitView, showProperty = false) => {
+    const interestEntry = isLeadInterested(u);
+    const price = u.agreementValue || effectiveUnitPrice(u);
+    const prop = showProperty
+      ? data.properties.find((pr) => pr.id === u.propertyId)
+      : undefined;
+    const ownedByThisLead =
+      u.buyerLeadId === lead.id ||
+      (lead.clientId !== null && u.clientId === lead.clientId);
+    const bookedOrSoldToOther =
+      (u.status === "Booked" || u.status === "Sold") && !ownedByThisLead;
+    return (
+      <div className="lead-match-unit-row" key={u.id}>
+        <div className="lead-match-unit-info">
+          <div>
+            <b>
+              Unit {u.unitNo}
+              {u.tower ? ` · ${u.tower}` : ""}
+            </b>
+            <small>
+              {[
+                prop ? prop.projectName || prop.name : "",
+                u.floor ? `Floor ${u.floor}` : "",
+                u.config,
+                price ? inr(price) : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </small>
+          </div>
+          <div className="buyer-status-cell">
+            <span className={`finance-status ${unitStatusTone(u.status)}`}>
+              <i />
+              {u.status}
+            </span>
+            {(u.interestedCount ?? 0) > 0 && (
+              <span className="buyer-unit-tag interested">
+                <Heart size={10} />
+                Interested ({u.interestedCount})
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="lead-match-unit-actions">
+          {canMarkInterest && (
+            <button
+              type="button"
+              className={`btn ${interestEntry ? "secondary" : "primary"} mini-btn`}
+              disabled={busy}
+              onClick={() =>
+                interestEntry
+                  ? act("unit.interest.remove", {
+                      unitId: u.id,
+                      leadId: lead.id,
+                      clientId: lead.clientId ?? undefined,
+                      interestId: interestEntry.id,
+                    })
+                  : act("unit.interest.set", {
+                      unitId: u.id,
+                      leadId: lead.id,
+                      clientId: lead.clientId ?? undefined,
+                    })
+              }
+            >
+              {interestEntry ? (
+                <>
+                  <HeartOff size={12} />
+                  Remove Interest
+                </>
+              ) : (
+                <>
+                  <Heart size={12} />
+                  Mark Interested
+                </>
+              )}
+            </button>
+          )}
+          {canSyncPrimary ? (
+            bookedOrSoldToOther ? (
+              <span className="soft-badge">
+                <Lock size={10} />
+                {u.status === "Sold"
+                  ? "Sold to another buyer"
+                  : "Booked to another buyer"}
+              </span>
+            ) : (
+              <>
+                {u.status === "Available" && (
+                  <button
+                    type="button"
+                    className="btn secondary mini-btn"
+                    disabled={busy}
+                    onClick={() => syncLeadUnitStatus(u, "On hold")}
+                  >
+                    <PauseCircle size={12} />
+                    Hold
+                  </button>
+                )}
+                {(u.status === "Available" || u.status === "On hold") && (
+                  <button
+                    type="button"
+                    className="btn secondary mini-btn"
+                    disabled={busy}
+                    onClick={() => syncLeadUnitStatus(u, "Booked")}
+                  >
+                    <KeyRound size={12} />
+                    Book
+                  </button>
+                )}
+                {u.status !== "Sold" && (
+                  <button
+                    type="button"
+                    className="btn secondary mini-btn"
+                    disabled={busy}
+                    onClick={() => syncLeadUnitStatus(u, "Sold")}
+                  >
+                    <Award size={12} />
+                    Sold
+                  </button>
+                )}
+                {(u.status === "On hold" ||
+                  u.status === "Booked" ||
+                  (u.status === "Sold" && canReverseSold)) && (
+                  <button
+                    type="button"
+                    className="btn secondary mini-btn"
+                    disabled={busy}
+                    onClick={() => syncLeadUnitStatus(u, "Available")}
+                  >
+                    <RotateCcw size={12} />
+                    Release
+                  </button>
+                )}
+              </>
+            )
+          ) : (
+            <span className="soft-badge">
+              <ShieldCheck size={10} />
+              Primary status: Master &amp; Admin
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  };
   const save = async () => {
     if (!body.trim()) return;
     const result = await act(
@@ -381,10 +581,24 @@ export default function LeadProfile({ id }: { id: number }) {
             />
           ) : tab === "Matches" ? (
             <>
+              {leadLinkedUnits.length > 0 && (
+                <div className="lead-linked-units-box">
+                  <div className="profile-section-head">
+                    <div>
+                      <h3>Linked &amp; interested units</h3>
+                      <p>Live interest and booking state synced with Unit Inventory.</p>
+                    </div>
+                    <small>{leadLinkedUnits.length}</small>
+                  </div>
+                  <div className="lead-match-units">
+                    {leadLinkedUnits.map((u) => renderUnitSyncRow(u, true))}
+                  </div>
+                </div>
+              )}
               <div className="profile-section-head">
                 <div>
                   <h3>Matched inventory</h3>
-                  <p>Available homes within this lead’s requirements.</p>
+                  <p>Available homes and units within this lead’s requirements.</p>
                 </div>
                 <button
                   className="icon-btn outlined"
@@ -394,50 +608,60 @@ export default function LeadProfile({ id }: { id: number }) {
                   <Pencil size={14} />
                 </button>
               </div>
-              {found.map((p) => (
-                <div className="match-card" key={p.id}>
-                  <button
-                    className="match-main"
-                    onClick={() =>
-                      open({ kind: "property", id: p.id, leadId: id })
-                    }
-                  >
-                    <img src={p.image} alt={p.name} />
-                    <span>
-                      <b>{p.name}</b>
-                      <small>
-                        {p.location} · {p.beds} BHK
-                      </small>
-                      <strong>{money(p.price)}</strong>
-                    </span>
-                  </button>
-                  <div className="match-actions">
+              {found.map((p) => {
+                const propUnits = data.operations.units.filter(
+                  (u) => u.propertyId === p.id,
+                );
+                return (
+                  <div className="match-card" key={p.id}>
                     <button
-                      className="btn secondary mini-btn"
-                      disabled={busy}
+                      className="match-main"
                       onClick={() =>
-                        act("lead.share", { id, propertyId: p.id })
+                        open({ kind: "property", id: p.id, leadId: id })
                       }
                     >
-                      <MessageCircle size={13} />
-                      Share match
+                      <img src={p.image} alt={p.name} />
+                      <span>
+                        <b>{p.name}</b>
+                        <small>
+                          {p.location} · {p.beds} BHK
+                        </small>
+                        <strong>{money(p.price)}</strong>
+                      </span>
                     </button>
-                    <button
-                      className="btn secondary mini-btn"
-                      onClick={() =>
-                        open({
-                          kind: "bookVisit",
-                          leadId: id,
-                          propertyId: p.id,
-                        })
-                      }
-                    >
-                      <CalendarDays size={13} />
-                      Book visit
-                    </button>
+                    <div className="match-actions">
+                      <button
+                        className="btn secondary mini-btn"
+                        disabled={busy}
+                        onClick={() =>
+                          act("lead.share", { id, propertyId: p.id })
+                        }
+                      >
+                        <MessageCircle size={13} />
+                        Share match
+                      </button>
+                      <button
+                        className="btn secondary mini-btn"
+                        onClick={() =>
+                          open({
+                            kind: "bookVisit",
+                            leadId: id,
+                            propertyId: p.id,
+                          })
+                        }
+                      >
+                        <CalendarDays size={13} />
+                        Book visit
+                      </button>
+                    </div>
+                    {propUnits.length > 0 && (
+                      <div className="lead-match-units">
+                        {propUnits.slice(0, 6).map((u) => renderUnitSyncRow(u))}
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
               {!found.length && (
                 <Empty icon={Building2} title="No exact matches yet">
                   Edit the budget or location to explore more homes in your

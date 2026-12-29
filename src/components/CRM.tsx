@@ -143,7 +143,7 @@ export default function CRM({ initial }: { initial: Workspace }) {
       try {
         const financeAction = /^(loan\.|lender\.|document\.)/.test(action);
         const billingAction = /^(invoice\.|receipt\.)/.test(action);
-        const unitAction = /^unit\./.test(action);
+        const unitAction = /^(unit\.|property\.createWithUnits$)/.test(action);
         const operationsAction = /^(partner\.|developer\.|agreement\.|property\.link|member\.whatsapp|quotation\.|task\.|worksheet\.|rera\.)/.test(action);
         const res = await fetch(
           financeAction

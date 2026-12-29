@@ -1,7 +1,23 @@
+import type { PaymentMilestone } from "./model";
 import { UNIT_COLLECTION_MILESTONES } from "./operations-model";
 
 export const UNIT_STATUSES = ["Available", "On hold", "Booked", "Sold"] as const;
 export type UnitStatus = (typeof UNIT_STATUSES)[number];
+
+export interface UnitInterest {
+  id: number;
+  unitId: number;
+  propertyId: number;
+  clientId: number | null;
+  leadId: number | null;
+  memberId: number | null;
+  buyerName: string;
+  buyerPhone: string;
+  status: "Interested" | "Withdrawn";
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface UnitView {
   id: number;
@@ -39,6 +55,13 @@ export interface UnitView {
   lockVersion: number;
   createdAt?: string;
   updatedAt?: string;
+  category?: string;
+  type?: string;
+  description?: string;
+  amenities?: string[];
+  paymentMilestones?: PaymentMilestone[];
+  interestedCount?: number;
+  interestedBuyers?: UnitInterest[];
 }
 
 export const n = (v: string | undefined) => { const x = Number(String(v ?? "").replace(/,/g, "")); return Number.isFinite(x) ? x : 0; };
