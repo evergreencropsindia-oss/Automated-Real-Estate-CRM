@@ -57,7 +57,7 @@ async function run() {
 
     // ---------------------------------------------------------- rules
     assert(!checkStageMove("Interested", "Booked", "ok").ok);
-    assert(checkStageMove("Interested", "Booked", "ok", { unitId: "3" }).ok);
+    assert(checkStageMove("Interested", "Booked", "ok booked", { unitId: "3" }).ok);
     assert(!checkStageMove("Negotiation", "Interested", "").ok); assert(checkStageMove("Negotiation", "Interested", "client cooling").ok);
     assert(!checkStageMove("New", "Cancelled", "").ok);
     assert(checkUnitMove("Available", "Booked", { buyerLeadId: "1" }).ok); assert(!checkUnitMove("Available", "Sold", { buyerLeadId: "1" }).ok);
@@ -94,7 +94,7 @@ async function run() {
     await assert.rejects(() => deleteUnit(u.id), /Only available/);
     const sold = await moveUnit(u.id, { to: "Sold", agreementValue: 9_500_000, actorId: 1 });
     assert.equal(sold.status, "Sold"); assert.equal(sold.commissionStatus, "Accrued"); assert.equal(sold.commissionAmount, 190000);
-    assert.equal((await getRows("Leads")).find((l) => l.id === String(leadId))!.stage, "Deal closed");
+    assert.equal((await getRows("Leads")).find((l) => l.id === String(leadId))!.stage, "Deal Closed");
     await assert.rejects(() => moveUnit(u.id, { to: "Available", reason: "oops", actorId: 1 }), /sold unit/i);
     assert.equal((await setCommissionStatus(u.id, "Invoiced")).commissionStatus, "Invoiced");
 

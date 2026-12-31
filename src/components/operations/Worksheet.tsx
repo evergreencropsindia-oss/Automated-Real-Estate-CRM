@@ -2,7 +2,7 @@
 import { roleLabel } from "@/lib/permissions";
 import { useState } from "react";
 import { ArrowRight, BadgeCheck, BellRing, CalendarDays, Check, ClipboardList, FileSpreadsheet, MessageCircle, Radio, Send, ShieldCheck, UsersRound, Zap } from "lucide-react";
-import { dateLabel, timeLabel } from "@/lib/model";
+import { dateLabel, normalizeStage, timeLabel } from "@/lib/model";
 import { useCRM } from "../context";
 import { Avatar } from "../ui";
 import { Heading } from "../WorkPages";
@@ -39,7 +39,7 @@ export default function WorksheetPage() {
                   <td className="num">{tasks.filter((t) => t.status !== "Completed" && t.status !== "Cancelled" && t.dueAt && Date.parse(t.dueAt) < Date.now()).length}</td>
                   <td className="num">{data.visits.filter((v) => v.status === "Scheduled" && v.scheduledAt.slice(0, 10) === today && own.some((l) => l.id === v.leadId)).length}</td>
                   <td className="num">{own.filter((l) => l.unread).length}</td>
-                  <td className="num">{own.filter((l) => !["Deal closed", "Cancelled"].includes(l.stage)).length}</td>
+                  <td className="num">{own.filter((l) => !["Deal Closed", "Deal Cancel"].includes(normalizeStage(l.stage))).length}</td>
                   <td className="num">{data.finance.profiles.filter((pf) => clients.some((c) => c.id === pf.clientId)).length}</td>
                   <td className="num">{data.operations.quotations.filter((q) => clients.some((c) => c.id === q.clientId)).length}</td>
                   <td className="num">{data.operations.invoices.filter((i) => i.clientId && clients.some((c) => c.id === i.clientId)).length}</td>

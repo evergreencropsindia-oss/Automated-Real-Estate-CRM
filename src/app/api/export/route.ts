@@ -97,7 +97,7 @@ export async function GET(req: NextRequest) {
     const buffer = await buildWorkbook(
       {
         company:
-          data.business.legalName || data.business.name || "EstateFlow",
+          data.business.legalName || data.business.name || "Equistate",
         report: reportSection || requested,
         scope: `Period: ${period}`,
         generatedBy: user.name,

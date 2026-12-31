@@ -210,7 +210,7 @@ export async function moveUnit(id: number, input: MoveInput): Promise<UnitView> 
   // Keep the buyer lead in step (outside the Units lock to avoid lock nesting).
   if (leadId) {
     const lead = leadRows.find((l) => n(l.id) === leadId);
-    const stage = input.to === "Booked" ? "Booked" : input.to === "Sold" ? "Deal closed" : null;
+    const stage = input.to === "Booked" ? "Booked" : input.to === "Sold" ? "Deal Closed" : null;
     const nowIso = new Date().toISOString();
     if (lead && stage && normalizeStage(lead.stage) !== stage) {
       await updateLead(leadId, { stage, stageUpdatedAt: nowIso });
@@ -227,7 +227,7 @@ export async function moveUnit(id: number, input: MoveInput): Promise<UnitView> 
       if (dealTask) {
         await updateDealTask(dealTask.id, {
           stage,
-          status: stage === "Deal closed" ? "Closed" : dealTask.status,
+          status: stage === "Deal Closed" ? "Closed" : dealTask.status,
           updatedAt: nowIso,
         });
       }
@@ -329,12 +329,12 @@ export async function moveLeadStage(a: { leadId: number; to: string; reason: str
   if (normalizeStage(lead.stage) !== toStage) extras.stage_updated_at = nowIso;
   if (toStage === "Cancelled") extras.lost_reason = (a.lostReason || a.reason).slice(0, 300);
   if (normalizeStage(lead.stage) === "Cancelled" && toStage !== "Cancelled") extras.lost_reason = "";
-  if (toStage === "Deal closed") extras.closed_at = nowIso;
+  if (toStage === "Deal Closed") extras.closed_at = nowIso;
   if (Object.keys(extras).length) await updateRowById("Leads", String(a.leadId), extras);
   return lead;
 }
 
-/** After a lead reaches "Deal closed": mark its booked unit Sold so inventory and commission stay in step. */
+/** After a lead reaches "Deal Closed": mark its booked unit Sold so inventory and commission stay in step. */
 export async function closeLeadUnit(leadId: number, actorId: number | null) {
   const lead = (await getRows("Leads")).find((l) => n(l.id) === leadId);
   const unitId = lead ? intOrNull(lead.active_unit_id || lead.unit_id) : null;

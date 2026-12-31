@@ -20,6 +20,7 @@ import {
   ArrowDownToLine,
   ArrowRight,
   ArrowUpRight,
+  Bell,
   BedDouble,
   Building2,
   CalendarClock,
@@ -109,11 +110,11 @@ export function LeadInbox() {
   const [stage, setStage] = useState("All stages");
   const [page, setPage] = useState(0);
   const unread = data.leads.filter((l) => l.unread).length;
-  const qualified = data.leads.filter((l) => l.stage !== "New").length;
+  const qualified = data.leads.filter((l) => normalizeStage(l.stage) !== "New Leads").length;
   const rows = data.leads.filter(
     (l) =>
       (tab !== "Unread" || l.unread) &&
-      (tab !== "Qualified" || l.stage !== "New") &&
+      (tab !== "Qualified" || normalizeStage(l.stage) !== "New Leads") &&
       (source === "All sources" || l.source === source) &&
       (stage === "All stages" || l.stage === stage) &&
       `${l.name} ${l.email} ${l.phone} ${l.location}`
@@ -783,49 +784,60 @@ export function Pipeline() {
                   ? money(ls.reduce((n, l) => n + l.budget, 0))
                   : "Restricted"}{" "}
                 <span>
-                  {stage === "Cancelled"
-                    ? "lost value"
-                    : stage === "On hold"
-                      ? "on-hold value"
-                      : "pipeline value"}
+                  {stage === "Deal Cancel" ? "lost value" : "pipeline value"}
                 </span>
               </div>
-              {ls.slice(0, limit).map((l) => (
-                <button
-                  draggable
-                  key={l.id}
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData("text/plain", String(l.id));
-                    e.dataTransfer.effectAllowed = "move";
-                  }}
-                  onDragEnd={() => setOver("")}
-                  className="kanban-card"
-                  onClick={() => openLead(l.id)}
-                >
-                  <div className="person-cell">
-                    <Avatar name={l.name} color={l.color} size={28} />
-                    <b>{l.name}</b>
-                  </div>
-                  <p>
-                    <MapPin size={12} />
-                    {l.location || "Not specified"}
-                  </p>
-                  <strong>
-                    {data.permissions.viewFinancials ? money(l.budget) : "—"}
-                  </strong>
-                  <div className="kanban-foot">
-                    <Source source={l.source} />
-                    <ArrowUpRight size={13} />
-                  </div>
-                </button>
-              ))}
+              {ls.slice(0, limit).map((l) => {
+                const dueFollowUp =
+                  stage === "Site Visited"
+                    ? data.followUps.find(
+                        (f) =>
+                          f.leadId === l.id &&
+                          ["missed", "overdue", "due_soon", "today"].includes(
+                            followupAlertState(f),
+                          ),
+                      )
+                    : undefined;
+                return (
+                  <button
+                    draggable
+                    key={l.id}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData("text/plain", String(l.id));
+                      e.dataTransfer.effectAllowed = "move";
+                    }}
+                    onDragEnd={() => setOver("")}
+                    className="kanban-card"
+                    onClick={() => openLead(l.id)}
+                  >
+                    <div className="person-cell">
+                      <Avatar name={l.name} color={l.color} size={28} />
+                      <b>{l.name}</b>
+                      {dueFollowUp && (
+                        <Bell
+                          size={13}
+                          className="followup-bell"
+                          aria-label="Follow-up due"
+                        />
+                      )}
+                    </div>
+                    <p>
+                      <MapPin size={12} />
+                      {l.location || "Not specified"}
+                    </p>
+                    <strong>
+                      {data.permissions.viewFinancials ? money(l.budget) : "—"}
+                    </strong>
+                    <div className="kanban-foot">
+                      <Source source={l.source} />
+                      <ArrowUpRight size={13} />
+                    </div>
+                  </button>
+                );
+              })}
               {!ls.length && (
                 <div className="drop-empty">
-                  {stage === "Cancelled"
-                    ? "No cancelled leads"
-                    : stage === "On hold"
-                      ? "No leads on hold"
-                      : "Drop a lead here"}
+                  {stage === "Deal Cancel" ? "No cancelled leads" : "Drop a lead here"}
                 </div>
               )}
               {ls.length > limit && (

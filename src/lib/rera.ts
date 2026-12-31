@@ -98,7 +98,7 @@ export async function fetchConfiguredFeed(location = "All Maharashtra") {
     url.searchParams.set("district", location);
   }
   const headers: Record<string, string> = {
-    "User-Agent": "EstateFlow-CRM/1.0 (configured registry feed adapter)",
+    "User-Agent": "Equistate-CRM/1.0 (configured registry feed adapter)",
     Accept: "application/json",
   };
   if (process.env.RERA_FEED_TOKEN) {

@@ -776,7 +776,7 @@ async function run() {
       (l) => Number(l.client_id) === directBuyerId,
     );
     assert.equal(leadsAfterDirectSold.length, 1);
-    assert.equal(leadsAfterDirectSold[0].stage, "Deal closed");
+    assert.equal(leadsAfterDirectSold[0].stage, "Deal Closed");
     assert.equal((await getRows("Messages")).length, msgsBeforeDirectSold);
 
     // Concurrent sync calls on same unit do not deadlock (1 wins, 1 conflicts 409)

@@ -85,7 +85,7 @@ export default function BusinessProfilePage() {
     <div className="page-enter">
       <Heading
         title="Business profile"
-        description="Tell us about your business once — EstateFlow configures the workflow around it."
+        description="Tell us about your business once — Equistate configures the workflow around it."
       >
         <span
           className={`status-pill ${b.whatsappStatus === "Connected" ? "enabled" : b.whatsappStatus === "Auto-configured" ? "ready" : ""}`}

@@ -34,8 +34,7 @@ import {
   UserRoundPlus,
   UsersRound,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import BuyerUnitExplorer from "./clients/BuyerUnitExplorer";
+import { useMemo, useState } from "react";
 import { useCRM } from "./context";
 import { effectiveUnitPrice, unitStatusTone } from "./partners/UnitDialogs";
 import { Avatar, Empty, Modal, Select, Source, Stage } from "./ui";
@@ -43,15 +42,9 @@ import { Heading, SearchBox } from "./WorkPages";
 
 const TYPES = ["All types", "Buyer", "Investor", "Tenant", "Seller"];
 const STATUSES = ["All statuses", "Active", "Nurturing", "Archived"];
-const EXPLORER_BUYER_STORAGE_KEY = "estateflow:explorerBuyerId";
-const EXPLORER_BUYER_EVENT = "estateflow:select-buyer";
 
 export default function ClientsPage() {
   const { data, open, notify, act, busy } = useCRM();
-  const [workspaceTab, setWorkspaceTab] = useState<"explorer" | "directory">(
-    "explorer",
-  );
-  const [explorerBuyerId, setExplorerBuyerId] = useState<number | null>(null);
   const [q, setQ] = useState("");
   const [tab, setTab] = useState("All clients");
   const [type, setType] = useState("All types");
@@ -60,39 +53,6 @@ export default function ClientsPage() {
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<number[]>([]);
   const [assignTo, setAssignTo] = useState("");
-
-  useEffect(() => {
-    try {
-      const saved = sessionStorage.getItem(EXPLORER_BUYER_STORAGE_KEY);
-      if (saved) {
-        sessionStorage.removeItem(EXPLORER_BUYER_STORAGE_KEY);
-        const parsed = Number(saved);
-        if (Number.isInteger(parsed) && parsed > 0) {
-          queueMicrotask(() => {
-            setExplorerBuyerId(parsed);
-            setWorkspaceTab("explorer");
-          });
-        }
-      }
-    } catch {
-      /* Ignore storage access issues in restricted contexts. */
-    }
-    const onSelectBuyer = (e: Event) => {
-      const detail = (e as CustomEvent<{ clientId?: number }>).detail;
-      const cid = Number(detail?.clientId);
-      if (Number.isInteger(cid) && cid > 0) {
-        try {
-          sessionStorage.removeItem(EXPLORER_BUYER_STORAGE_KEY);
-        } catch {
-          /* ignore */
-        }
-        setExplorerBuyerId(cid);
-        setWorkspaceTab("explorer");
-      }
-    };
-    window.addEventListener(EXPLORER_BUYER_EVENT, onSelectBuyer);
-    return () => window.removeEventListener(EXPLORER_BUYER_EVENT, onSelectBuyer);
-  }, []);
 
   const perms = data.permissions;
   const unassigned = data.clients.filter((c) => !c.ownerId).length;
@@ -156,7 +116,7 @@ export default function ClientsPage() {
     <div className="page-enter">
       <Heading
         title="Buyer clients"
-        description="Property-first buyer matching, live unit interest & status synchronization, and your complete buyer directory."
+        description="Your complete buyer directory with live unit interest & status synchronization."
       >
         {perms.exportData && (
           <button className="btn secondary" onClick={exportClients}>
@@ -236,42 +196,7 @@ export default function ClientsPage() {
         ))}
       </div>
 
-      <div
-        className="workspace-mode-tabs"
-        role="tablist"
-        aria-label="Buyer client workspace views"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={workspaceTab === "explorer"}
-          className={workspaceTab === "explorer" ? "active" : ""}
-          onClick={() => setWorkspaceTab("explorer")}
-        >
-          <Compass size={14} />
-          Property &amp; Unit Matching
-          <small>{data.properties.length}</small>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={workspaceTab === "directory"}
-          className={workspaceTab === "directory" ? "active" : ""}
-          onClick={() => setWorkspaceTab("directory")}
-        >
-          <UsersRound size={14} />
-          Buyer Directory
-          <small>{data.clients.length}</small>
-        </button>
-      </div>
-
-      {workspaceTab === "explorer" ? (
-        <BuyerUnitExplorer
-          selectedBuyerId={explorerBuyerId}
-          onSelectBuyerId={setExplorerBuyerId}
-        />
-      ) : (
-        <section className="panel">
+      <section className="panel">
           <div className="tabs">
             {[
               ["All clients", data.clients.length],
@@ -607,7 +532,6 @@ export default function ClientsPage() {
             </div>
           </div>
         </section>
-      )}
     </div>
   );
 }
@@ -666,14 +590,6 @@ export function ClientProfile({ id }: { id: number }) {
     .filter(Boolean);
 
   const openInExplorer = () => {
-    try {
-      sessionStorage.setItem(EXPLORER_BUYER_STORAGE_KEY, String(client.id));
-    } catch {
-      /* ignore */
-    }
-    window.dispatchEvent(
-      new CustomEvent(EXPLORER_BUYER_EVENT, { detail: { clientId: client.id } }),
-    );
     close();
     go("Clients");
   };

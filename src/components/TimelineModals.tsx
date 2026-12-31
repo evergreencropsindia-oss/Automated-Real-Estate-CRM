@@ -23,42 +23,37 @@ import {
 import type { UnitView } from "@/lib/units-model";
 
 const STAGE_CHECKLISTS: Record<string, string[]> = {
-  New: ["Verify phone or email contact", "Capture enquiry source & initial budget"],
-  Contacted: ["Log first outreach outcome", "Confirm buyer timeline & preference"],
-  Interested: ["Confirm budget, location & BHK", "Share matching inventory options"],
-  "Site visit": ["Confirm visit date & time", "Share project location & brochure"],
+  "New Leads": ["Verify phone or email contact", "Capture enquiry source & initial budget"],
+  Qualified: ["Confirm budget, location & BHK", "Share matching inventory options"],
+  "Site Visit Schedule": ["Confirm visit date & time", "Share project location & brochure"],
+  "Site Visited": ["Log visit feedback", "Confirm interest level after the visit"],
+  "Follow up": ["Document follow-up reason", "Set re-engagement follow-up date"],
   Negotiation: ["Shortlist preferred unit / floor", "Discuss quotation & payment plan"],
   Booked: ["Link booked unit", "Record booking token & allotment", "Request KYC documents"],
-  Agreement: ["Verify unit allotment", "Review draft sale agreement", "Plan stamp duty payment"],
-  Registration: ["Confirm linked unit & loan sanction", "Schedule sub-registrar appointment"],
-  "Deal closed": ["Registration completed", "Possession & commission checklist cleared"],
-  "On hold": ["Document hold reason", "Set re-engagement follow-up date"],
-  Cancelled: ["Record lost / cancellation reason", "Capture buyer feedback"],
+  "Under Home Loan Finance": ["Confirm linked unit & loan sanction", "Schedule sub-registrar appointment"],
+  "Deal Closed": ["Registration completed", "Possession & commission checklist cleared"],
+  "Deal Cancel": ["Record lost / cancellation reason", "Capture buyer feedback"],
 };
 
 const QUICK_REASONS: Record<string, string[]> = {
-  Cancelled: [
+  "Deal Cancel": [
     "Budget did not match available inventory",
     "Client purchased through another channel",
     "Not responding after repeated follow-ups",
     "Requirement outside our service areas",
   ],
-  "On hold": [
+  "Follow up": [
     "Buyer paused search for a few weeks",
     "Awaiting family approval or funds",
     "Waiting for new tower / phase launch",
   ],
-  "Deal closed": [
+  "Deal Closed": [
     "Registration completed with the developer",
     "Final allotment and possession formalities completed",
   ],
-  Registration: [
-    "Agreement executed, registration scheduled",
+  "Under Home Loan Finance": [
+    "Agreement executed, loan under process",
     "Loan disbursed and stamp duty paid",
-  ],
-  Agreement: [
-    "Booking confirmed and agreement drafted",
-    "Allotment letter issued by developer",
   ],
   Booked: [
     "Token amount received and unit blocked",
@@ -68,19 +63,19 @@ const QUICK_REASONS: Record<string, string[]> = {
     "Buyer shortlisted unit after visit, negotiating pricing",
     "Cost sheet shared, discussing payment schedule",
   ],
-  "Site visit": [
-    "Requirements confirmed, site visit scheduled",
-    "Client shortlisted projects and agreed to visit",
+  "Site Visited": [
+    "Visit completed, buyer shared feedback",
+    "Client shortlisted projects after visiting",
   ],
-  Interested: [
+  "Site Visit Schedule": [
+    "Requirements confirmed, site visit scheduled",
+    "Client agreed to visit the project",
+  ],
+  Qualified: [
     "Budget and location confirmed on call / WhatsApp",
     "Matched inventory shared, buyer is interested",
   ],
-  Contacted: [
-    "Initial discovery call completed",
-    "Sent welcome details and requested preferences",
-  ],
-  New: ["Fresh enquiry captured", "Re-opened lead for fresh qualification"],
+  "New Leads": ["Fresh enquiry captured", "Re-opened lead for fresh qualification"],
 };
 
 export function suggestedStageReason(stage: string): string {
@@ -134,7 +129,7 @@ export function StageTransitionModal({
   const checklistItems = STAGE_CHECKLISTS[toNorm] ?? [];
   const [checked, setChecked] = useState<string[]>(checklistItems);
 
-  const unitRequired = ["Booked", "Agreement", "Registration"].includes(toNorm);
+  const unitRequired = ["Booked", "Under Home Loan Finance"].includes(toNorm);
   const selectableUnits = units.filter((u) => {
     if (propertyId && String(u.propertyId) !== propertyId) return false;
     return (
@@ -205,7 +200,7 @@ export function StageTransitionModal({
             </div>
           )}
 
-          {toNorm !== "Cancelled" && (
+          {toNorm !== "Deal Cancel" && (
             <div className="form-grid">
               <label className="field">
                 Property / Project (optional)
@@ -269,7 +264,7 @@ export function StageTransitionModal({
           )}
 
           <label className="field">
-            {toNorm === "Cancelled" ? "Lost / cancellation reason" : "Reason for stage change"}{" "}
+            {toNorm === "Deal Cancel" ? "Lost / cancellation reason" : "Reason for stage change"}{" "}
             <em>*</em>
             <textarea
               autoFocus
@@ -278,9 +273,9 @@ export function StageTransitionModal({
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder={
-                toNorm === "Cancelled"
+                toNorm === "Deal Cancel"
                   ? "e.g. Buyer purchased directly; budget mismatch"
-                  : toNorm === "On hold"
+                  : toNorm === "Follow up"
                     ? "e.g. Buyer paused search until next quarter"
                     : "e.g. Requirements confirmed, moving forward"
               }
@@ -298,7 +293,7 @@ export function StageTransitionModal({
             )}
           </div>
 
-          {!["Cancelled", "Deal closed", "On hold"].includes(toNorm) && (
+          {!["Deal Cancel", "Deal Closed"].includes(toNorm) && (
             <label className="field">
               Next follow-up (optional)
               <input
@@ -322,7 +317,7 @@ export function StageTransitionModal({
               onSubmit({
                 stage: toNorm,
                 reason: reason.trim(),
-                lostReason: toNorm === "Cancelled" ? reason.trim() : undefined,
+                lostReason: toNorm === "Deal Cancel" ? reason.trim() : undefined,
                 propertyId: propertyId ? Number(propertyId) : undefined,
                 unitId: unitId ? Number(unitId) : undefined,
                 checklist: checked,
@@ -364,7 +359,7 @@ export function FollowupScheduleModal({
   }) => Promise<void>;
 }) {
   const openLeads = leads.filter(
-    (l) => !["Deal closed", "Cancelled"].includes(normalizeStage(l.stage)),
+    (l) => !["Deal Closed", "Deal Cancel"].includes(normalizeStage(l.stage)),
   );
   const defaultLeads = openLeads.length ? openLeads : leads;
   const [leadId, setLeadId] = useState<string>(

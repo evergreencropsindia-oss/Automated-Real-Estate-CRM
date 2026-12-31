@@ -377,7 +377,7 @@ export function Team() {
                 <td><span className="role-label">{roleLabel(m.role)}</span><small className="cell-sub">{m.title}</small></td>
                 <td className="muted">{m.phone || "—"}</td>
                 <td>{data.clients.filter((c) => c.ownerId === m.id).length}</td>
-                <td>{data.leads.filter((l) => l.memberId === m.id && l.stage !== "Deal closed").length}</td>
+                <td>{data.leads.filter((l) => l.memberId === m.id && l.stage !== "Deal Closed").length}</td>
                 <td className="muted">{m.monthlyTarget ? `₹${(m.monthlyTarget / 100000).toLocaleString("en-IN")} L` : "Not set"}</td>
                 <td><span className={`finance-status ${m.passwordHash === "set" ? "positive" : "neutral-status"}`}><i />{m.passwordHash === "set" ? "Password set" : "No password"}</span></td>
                 <td><span className={`status-pill ${m.active ? "enabled" : ""}`}>{m.active ? "Active" : "Inactive"}</span></td>
@@ -423,7 +423,7 @@ function UserEditor({ id, onClose }: { id?: number; onClose: () => void }) {
               <label className="field">Email <small>Optional</small><input name="email" type="email" maxLength={250} defaultValue={m?.email} placeholder="user@company.com" /></label>
               <label className="field">Role<select name="role" defaultValue={m?.role || "Staff"} disabled={self}>{["Staff", "Channel Partner", ...(data.permissions.manageAccess || m?.role === "Admin" ? ["Admin"] : [])].map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}</select></label>
               <label className="field">Job title<input name="title" maxLength={80} defaultValue={m?.title || "Property advisor"} /></label>
-              <label className="field">Phone<input name="phone" type="tel" maxLength={30} defaultValue={m?.phone} placeholder="+91 98765 43210" /></label>
+              <label className="field">Phone<input name="phone" type="tel" maxLength={30} defaultValue={m?.phone} placeholder="+91 98765 43210" pattern="^(\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}$" title="Enter a 10-digit mobile number, e.g. +91 98765 43210" /></label>
               <label className="field">Monthly booking target (₹ lakh)<input name="monthlyTarget" type="number" min="0" step="0.01" defaultValue={m?.monthlyTarget ? m.monthlyTarget / 100000 : ""} /></label>
             </div>
             <label className="field">Service areas<input name="serviceAreas" maxLength={400} defaultValue={m?.serviceAreas} placeholder="Baner, Wakad, Hinjawadi" /><small>Used for location-based lead routing.</small></label>

@@ -1,4 +1,4 @@
-import type { Lead, Property } from "./model";
+import { normalizeStage, type Lead, type Property } from "./model";
 import type { UnitView } from "./units-model";
 
 export interface Invoice {
@@ -228,7 +228,7 @@ function isPayoutTriggerMet(trigger: string, unit?: UnitView, lead?: Lead): bool
   if (trigger === "On booking") return unit.status === "Booked" || unit.status === "Sold";
   if (trigger === "On agreement registration" || trigger === "On registration") {
     if (unit.status === "Sold") return true;
-    return !!lead && ["Agreement", "Registration", "Deal closed"].includes(lead.stage);
+    return !!lead && ["Under Home Loan Finance", "Deal Closed"].includes(normalizeStage(lead.stage));
   }
   if (trigger === "On 10% collection") {
     return unit.collectionMilestone === "10% collected" || unit.collectionMilestone === "Full payment";

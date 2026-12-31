@@ -293,7 +293,7 @@ export async function POST(req: NextRequest) {
       const memberId = admin && p.memberId ? num(p.memberId) : user.id;
       const duplicate = (await listLeads()).find(
         (l) =>
-          !["Deal closed", "Cancelled"].includes(normalizeStage(l.stage)) &&
+          !["Deal Closed", "Deal Cancel"].includes(normalizeStage(l.stage)) &&
           (samePhone(l.phone, phone) || (!!email && l.email.toLowerCase() === email)),
       );
       demand(
@@ -309,7 +309,7 @@ export async function POST(req: NextRequest) {
         source: [...SOURCES, "Referral", "Manual", "WhatsApp"].includes(p.source)
           ? p.source
           : "Manual",
-        stage: "New",
+        stage: "New Leads",
         memberId,
         clientId: null,
         budget: num(p.budget),
@@ -389,7 +389,7 @@ export async function POST(req: NextRequest) {
         (STAGES as readonly string[]).includes(targetStage),
         "Choose an available pipeline stage.",
       );
-      if (targetStage === "Deal closed") allow("closeDeals", "Close deals");
+      if (targetStage === "Deal Closed") allow("closeDeals", "Close deals");
       const unitId = p.unitId
         ? num(p.unitId)
         : (l.activeUnitId ?? l.unitId ?? null);
@@ -484,7 +484,7 @@ export async function POST(req: NextRequest) {
           await updateDealTask(dealTask.id, {
             stage: targetStage,
             status:
-              targetStage === "Deal closed" || targetStage === "Cancelled"
+              targetStage === "Deal Closed" || targetStage === "Deal Cancel"
                 ? "Closed"
                 : dealTask.status,
             updatedAt: nowIso,
@@ -504,7 +504,7 @@ export async function POST(req: NextRequest) {
       });
       if (
         changed &&
-        targetStage === "Deal closed" &&
+        targetStage === "Deal Closed" &&
         (l.activeUnitId || l.unitId || unitId)
       ) {
         await closeLeadUnit(l.id, user.id);
@@ -512,9 +512,8 @@ export async function POST(req: NextRequest) {
       if (
         changed &&
         p.nextFollowupAt &&
-        targetStage !== "Deal closed" &&
-        targetStage !== "Cancelled" &&
-        targetStage !== "On hold"
+        targetStage !== "Deal Closed" &&
+        targetStage !== "Deal Cancel"
       ) {
         await scheduleLeadFollowup({
           leadId: l.id,
@@ -978,20 +977,20 @@ export async function POST(req: NextRequest) {
         });
       });
       id = visit.id;
-      if (["New", "Contacted", "Interested"].includes(normalizeStage(l.stage))) {
+      if (["New Leads", "Qualified"].includes(normalizeStage(l.stage))) {
         const nowIso = new Date().toISOString();
         const prevStageMs = Date.parse(l.stageUpdatedAt || l.createdAt);
         const durationHours = Number.isFinite(prevStageMs)
           ? Math.max(0, Math.round((Date.now() - prevStageMs) / 3600000))
           : null;
         await updateLead(l.id, {
-          stage: "Site visit",
+          stage: "Site Visit Schedule",
           stageUpdatedAt: nowIso,
         });
         await createStageChange({
           leadId: l.id,
           fromStage: l.stage,
-          toStage: "Site visit",
+          toStage: "Site Visit Schedule",
           reason: "Site visit booked",
           actorId: user.id,
           propertyId: prop.id,
@@ -1000,7 +999,7 @@ export async function POST(req: NextRequest) {
         const dealTask = await findDealTaskByLeadId(l.id);
         if (dealTask) {
           await updateDealTask(dealTask.id, {
-            stage: "Site visit",
+            stage: "Site Visit Schedule",
             updatedAt: nowIso,
           });
         }

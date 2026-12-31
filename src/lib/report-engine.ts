@@ -39,8 +39,8 @@ export function buildReport(data: Workspace, scope: ReportScope): ReportPayload 
     const I = invoices.filter((i) => inR(i.issueDate, r));
     const R = receipts.filter((x) => inR(x.receivedAt, r));
     return {
-      leads: L.length, qualified: pct(L.filter((l) => l.stage !== "New").length, L.length), visits: visits.filter((v) => inR(v.scheduledAt, r)).length,
-      bookings: B.length, saleValue: B.reduce((n, x) => n + x.propertyValue, 0), conversion: pct(L.filter((l) => l.stage === "Deal closed").length, L.length),
+      leads: L.length, qualified: pct(L.filter((l) => normalizeStage(l.stage) !== "New Leads").length, L.length), visits: visits.filter((v) => inR(v.scheduledAt, r)).length,
+      bookings: B.length, saleValue: B.reduce((n, x) => n + x.propertyValue, 0), conversion: pct(L.filter((l) => l.stage === "Deal Closed").length, L.length),
       commission: C.reduce((n, l) => n + l.total, 0), invoiced: I.reduce((n, i) => n + i.total, 0), collected: R.reduce((n, x) => n + x.amount + x.tdsAmount, 0),
       avgBooking: B.length ? Math.round(B.reduce((n, x) => n + x.propertyValue, 0) / B.length) : 0,
     };
@@ -79,8 +79,8 @@ export function buildReport(data: Workspace, scope: ReportScope): ReportPayload 
   };
   const funnel = ACTIVE_BUYER_STAGES.map((stage, i) => ({ stage, count: reached(stage), share: pct(reached(stage), periodLeads.length), stepConversion: i === 0 ? 100 : pct(reached(stage), reached(ACTIVE_BUYER_STAGES[i - 1])) }));
   // Cancelled and On hold leads are excluded: they are neither open pipeline nor forecastable.
-  const openLeads = leads.filter((l) => !["Deal closed", "Cancelled", "On hold"].includes(normalizeStage(l.stage)));
-  const forecast = ACTIVE_BUYER_STAGES.filter((s) => s !== "Deal closed").map((stage) => { const rows = openLeads.filter((l) => normalizeStage(l.stage) === stage); const value = rows.reduce((n, l) => n + l.budget, 0); const probability = PROBABILITY[stage] ?? 0;
+  const openLeads = leads.filter((l) => !["Deal Closed", "Deal Cancel"].includes(normalizeStage(l.stage)));
+  const forecast = ACTIVE_BUYER_STAGES.filter((s) => s !== "Deal Closed").map((stage) => { const rows = openLeads.filter((l) => normalizeStage(l.stage) === stage); const value = rows.reduce((n, l) => n + l.budget, 0); const probability = PROBABILITY[stage] ?? 0;
     return { stage, count: rows.length, value, probability, weighted: Math.round((value * probability) / 100) }; });
   const activeRates = data.operations.commissionAgreements.filter((a) => a.status === "Active" && (!scope.developerId || a.developerId === scope.developerId));
   const avgRate = activeRates.length ? activeRates.reduce((n, a) => n + a.rateBps, 0) / activeRates.length : 0;
@@ -99,7 +99,7 @@ export function buildReport(data: Workspace, scope: ReportScope): ReportPayload 
     const srcClients = new Set(clients.filter((c) => c.source === source).map((c) => c.id));
     const b = periodBookings.filter((x) => srcClients.has(x.clientId));
     const sv = b.reduce((n, x) => n + x.propertyValue, 0);
-    return { source, leads: rows.length, qualified: rows.filter((l) => l.stage !== "New").length, visits: rows.filter((l) => isVisitOrBeyond(l.stage)).length, closed: rows.filter((l) => l.stage === "Deal closed").length, conversion: pct(rows.filter((l) => l.stage === "Deal closed").length, rows.length), bookings: b.length, saleValue: sv, share: pct(sv, totalSale) };
+    return { source, leads: rows.length, qualified: rows.filter((l) => normalizeStage(l.stage) !== "New Leads").length, visits: rows.filter((l) => isVisitOrBeyond(l.stage)).length, closed: rows.filter((l) => normalizeStage(l.stage) === "Deal Closed").length, conversion: pct(rows.filter((l) => normalizeStage(l.stage) === "Deal Closed").length, rows.length), bookings: b.length, saleValue: sv, share: pct(sv, totalSale) };
   }).sort((a, b) => b.leads - a.leads).filter((s) => match(s.source));
 
   // ---- Developers, projects & commission ---------------------------------
@@ -151,7 +151,7 @@ export function buildReport(data: Workspace, scope: ReportScope): ReportPayload 
     const T = data.operations.tasks.filter((t) => t.assigneeId === m.id);
     const collected = periodReceipts.filter((r) => { const i = invoices.find((x) => x.id === r.invoiceId); return i?.clientId != null && cids.has(i.clientId); }).reduce((n, r) => n + r.amount + r.tdsAmount, 0);
     const target = m.monthlyTarget * monthsInPeriod;
-    return { id: m.id, name: m.name, role: m.role, color: m.color, clients: C.length, leads: L.length, qualified: L.filter((l) => l.stage !== "New").length, visits: visits.filter((v) => L.some((l) => l.id === v.leadId) && inR(v.scheduledAt, range)).length, closed: L.filter((l) => l.stage === "Deal closed").length, conversion: pct(L.filter((l) => l.stage === "Deal closed").length, L.length), bookings: B.length, saleValue: sv, target, attainment: target ? pct(sv, target) : null, collected, tasksDone: T.filter((t) => t.status === "Completed").length, tasksOpen: T.filter((t) => t.status === "Pending" || t.status === "In progress").length, overdue: T.filter((t) => t.status !== "Completed" && t.status !== "Cancelled" && t.dueAt && Date.parse(t.dueAt) < +now).length, stale: stale.filter((l) => l.memberId === m.id).length };
+    return { id: m.id, name: m.name, role: m.role, color: m.color, clients: C.length, leads: L.length, qualified: L.filter((l) => normalizeStage(l.stage) !== "New Leads").length, visits: visits.filter((v) => L.some((l) => l.id === v.leadId) && inR(v.scheduledAt, range)).length, closed: L.filter((l) => normalizeStage(l.stage) === "Deal Closed").length, conversion: pct(L.filter((l) => normalizeStage(l.stage) === "Deal Closed").length, L.length), bookings: B.length, saleValue: sv, target, attainment: target ? pct(sv, target) : null, collected, tasksDone: T.filter((t) => t.status === "Completed").length, tasksOpen: T.filter((t) => t.status === "Pending" || t.status === "In progress").length, overdue: T.filter((t) => t.status !== "Completed" && t.status !== "Cancelled" && t.dueAt && Date.parse(t.dueAt) < +now).length, stale: stale.filter((l) => l.memberId === m.id).length };
   }).filter((u) => match(u.name, u.role)).sort((a, b) => b.saleValue - a.saleValue || b.closed - a.closed);
 
   // ---- Inventory, loans, tasks, RERA, quotations -------------------------

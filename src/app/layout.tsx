@@ -3,10 +3,10 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "EstateFlow — Real estate workspace",
+  title: "Equistate — Real estate workspace",
   description:
     "Your connected real estate workspace for leads, property matches, site visits, and intelligent follow-ups.",
-  icons: { icon: "/estateflow.svg" },
+  icons: { icon: "/equistate.svg" },
 };
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (

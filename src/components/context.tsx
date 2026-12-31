@@ -3,6 +3,9 @@ import type { Workspace } from "@/lib/model";
 import { createContext, useContext } from "react";
 export const PAGES = [
   "Dashboard",
+  "Unit Analytics",
+  "Client Analytics",
+  "Builder Analytics",
   "Clients",
   "Property inventory",
   "Unit inventory",

@@ -256,53 +256,56 @@ export type Workspace = {
   connections: Record<string, boolean>;
 };
 export const STAGES = [
-  "New",
-  "Contacted",
-  "Interested",
-  "Site visit",
+  "New Leads",
+  "Qualified",
+  "Site Visit Schedule",
+  "Site Visited",
+  "Follow up",
   "Negotiation",
   "Booked",
-  "Agreement",
-  "Registration",
-  "Deal closed",
-  "On hold",
-  "Cancelled",
+  "Under Home Loan Finance",
+  "Deal Closed",
+  "Deal Cancel",
 ] as const;
 export const BUYER_STAGES = STAGES;
-export const ACTIVE_BUYER_STAGES = STAGES.filter((s) => s !== "On hold" && s !== "Cancelled");
+export const ACTIVE_BUYER_STAGES = STAGES.filter((s) => s !== "Deal Cancel");
 /** Display names. Stored values stay stable so existing sheet data keeps working. */
-export const STAGE_LABEL: Record<string, string> = { "Site visit": "First Visit", Cancelled: "Lost / cancelled" };
+export const STAGE_LABEL: Record<string, string> = { Booked: "Yes/No (Booked)" };
 export const stageLabel = (stage: string) => STAGE_LABEL[stage] || stage;
-/** Canonicalize display aliases (e.g. "First Visit") back to stored stage names. */
+/** Canonicalize display aliases and legacy stored stage names to the current stage list. */
 export function normalizeStage(raw: string): string {
   const trimmed = String(raw || "").trim();
-  if (!trimmed) return "New";
+  if (!trimmed) return "New Leads";
   const lower = trimmed.toLowerCase();
-  if (lower === "first visit" || lower === "site visit" || lower === "revisit & shortlist") return "Site visit";
+  // Legacy pipeline (pre-rename) aliases, kept so existing sheet data keeps working.
+  if (lower === "new") return "New Leads";
+  if (lower === "contacted" || lower === "interested") return "Qualified";
+  if (lower === "first visit" || lower === "site visit" || lower === "revisit & shortlist") return "Site Visited";
   if (lower === "negotiation & offer") return "Negotiation";
-  if (lower === "loan & documentation") return "Agreement";
-  if (lower === "agreement & registration") return "Registration";
-  if (lower === "lost / cancelled" || lower === "lost/cancelled" || lower === "cancelled") return "Cancelled";
   if (lower === "booking & token" || lower === "booked") return "Booked";
+  if (lower === "loan & documentation" || lower === "agreement" || lower === "agreement & registration" || lower === "registration") return "Under Home Loan Finance";
+  if (lower === "deal closed" && trimmed !== "Deal Closed") return "Deal Closed";
+  if (lower === "on hold") return "Follow up";
+  if (lower === "lost / cancelled" || lower === "lost/cancelled" || lower === "cancelled") return "Deal Cancel";
   const matched = STAGES.find((s) => s.toLowerCase() === lower);
   return matched ?? trimmed;
 }
 const VISIT_OR_BEYOND_STAGES = new Set([
-  "Site visit",
+  "Site Visited",
+  "Follow up",
   "Negotiation",
   "Booked",
-  "Agreement",
-  "Registration",
-  "Deal closed",
+  "Under Home Loan Finance",
+  "Deal Closed",
 ]);
 export function isVisitOrBeyond(stage: string): boolean {
   return VISIT_OR_BEYOND_STAGES.has(normalizeStage(stage));
 }
 /** Win probability per open stage, used by dashboards and forecasts. */
-export const STAGE_PROBABILITY: Record<string, number> = { New: 5, Contacted: 10, Interested: 25, "Site visit": 40, Negotiation: 60, Booked: 80, Agreement: 90, Registration: 95, "Deal closed": 100 };
+export const STAGE_PROBABILITY: Record<string, number> = { "New Leads": 5, Qualified: 20, "Site Visit Schedule": 35, "Site Visited": 45, "Follow up": 55, Negotiation: 65, Booked: 80, "Under Home Loan Finance": 92, "Deal Closed": 100 };
 /** Stages that represent a live opportunity. */
-export const OPEN_STAGES = STAGES.filter((s) => s !== "Cancelled" && s !== "Deal closed" && s !== "On hold");
-export const STAGE_EXIT = ["Cancelled", "Deal closed"] as const;
+export const OPEN_STAGES = STAGES.filter((s) => s !== "Deal Closed" && s !== "Deal Cancel");
+export const STAGE_EXIT = ["Deal Cancel", "Deal Closed"] as const;
 
 export const FOLLOWUP_KINDS = ["Call", "WhatsApp", "Site visit", "Document check", "Payment follow-up", "Custom"] as const;
 export const FOLLOWUP_STATUSES = ["Scheduled", "Snoozed", "Completed", "Missed", "Cancelled"] as const;
@@ -392,7 +395,7 @@ export function due(lead: Lead, days = 2, now = Date.now()) {
     Date.parse(lead.lastInboundAt || lead.createdAt),
   );
   return (
-    !["Deal closed", "Cancelled", "On hold"].includes(normalizeStage(lead.stage)) &&
+    !["Deal Closed", "Deal Cancel"].includes(normalizeStage(lead.stage)) &&
     lead.consent &&
     !!lead.phone &&
     now - last >= days * DAY &&

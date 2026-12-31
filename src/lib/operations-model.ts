@@ -1,4 +1,4 @@
-// EstateFlow is a real-estate-only workspace. Legacy multi-vertical exports remain
+// Equistate is a real-estate-only workspace. Legacy multi-vertical exports remain
 // as single-value aliases so persisted data and validation stay consistent.
 export const VERTICALS = ["Real estate"] as const;
 export type Vertical = (typeof VERTICALS)[number];

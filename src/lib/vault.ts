@@ -58,7 +58,7 @@ export function detectMime(bytes: Buffer) {
 }
 export function samplePdf(category: string) {
   const safe = category.replace(/[^A-Za-z0-9 -]/g, "").slice(0, 60);
-  const stream = `BT /F1 22 Tf 55 760 Td (EstateFlow - SAMPLE DOCUMENT) Tj /F1 14 Tf 0 -45 Td (${safe}) Tj /F1 11 Tf 0 -35 Td (Illustrative document for the demo workspace only.) Tj 0 -20 Td (No identification, income, or bank details are present.) Tj 0 -20 Td (Do not use for a real loan application.) Tj ET`;
+  const stream = `BT /F1 22 Tf 55 760 Td (Equistate - SAMPLE DOCUMENT) Tj /F1 14 Tf 0 -45 Td (${safe}) Tj /F1 11 Tf 0 -35 Td (Illustrative document for the demo workspace only.) Tj 0 -20 Td (No identification, income, or bank details are present.) Tj 0 -20 Td (Do not use for a real loan application.) Tj ET`;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",

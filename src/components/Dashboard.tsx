@@ -3,7 +3,6 @@ import {
   DAY,
   SOURCES,
   SOURCE_COLORS,
-  isVisitOrBeyond,
   normalizeStage,
   periodStart,
   relativeDay,
@@ -14,6 +13,7 @@ import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
+  Building2,
   CalendarCheck2,
   CalendarDays,
   Check,
@@ -24,7 +24,6 @@ import {
   MapPin,
   MoreHorizontal,
   Plus,
-  Target,
   UsersRound,
   Zap,
 } from "lucide-react";
@@ -114,7 +113,7 @@ function LeadChart() {
               ? ""
               : start.toLocaleDateString("en-US", { month: "short" }),
             total: ls.length,
-            qualified: ls.filter((l) => l.stage !== "New").length,
+            qualified: ls.filter((l) => normalizeStage(l.stage) !== "New Leads").length,
           });
         }
       }
@@ -143,7 +142,7 @@ function LeadChart() {
                 ? label
                 : "",
           total: ls.length,
-          qualified: ls.filter((l) => l.stage !== "New").length,
+          qualified: ls.filter((l) => normalizeStage(l.stage) !== "New Leads").length,
         });
       }
     }
@@ -483,14 +482,9 @@ export default function Dashboard() {
   const count = (ls: Lead[], i: number) =>
     i === 0
       ? ls.length
-      : i === 1
-        ? ls.filter((l) => !["New", "Cancelled"].includes(normalizeStage(l.stage))).length
-        : i === 2
-          ? ls.filter((l) => isVisitOrBeyond(l.stage)).length
-          : ls.filter((l) => normalizeStage(l.stage) === "Deal closed").length;
+      : ls.filter((l) => normalizeStage(l.stage) === "Deal Closed").length;
   const cards = [
     { title: "Total leads", Icon: UsersRound, tint: "mint", color: "#379e7a" },
-    { title: "Qualified leads", Icon: Target, tint: "lilac", color: "#aa89ce" },
     {
       title: "Site visits",
       Icon: CalendarCheck2,
@@ -498,6 +492,68 @@ export default function Dashboard() {
       color: "#dfa06c",
     },
     { title: "Deals closed", Icon: Handshake, tint: "sky", color: "#789fcf" },
+  ];
+  const units = data.operations.units;
+  const remainingUnits = units.filter(
+    (u) => u.status === "Available" || u.status === "On hold",
+  ).length;
+  const soldSellingUnits = units.filter(
+    (u) => u.status === "Sold" || u.status === "Booked",
+  ).length;
+  const ongoingUnits = units.filter((u) => u.status === "On hold").length;
+  const unitRevenue = units
+    .filter((u) => u.status === "Sold" || u.status === "Booked")
+    .reduce((n, u) => n + (u.agreementValue || u.listPrice || 0), 0);
+
+  const totalLeads = data.leads.length;
+  const closedDeals = data.leads.filter(
+    (l) => normalizeStage(l.stage) === "Deal Closed",
+  ).length;
+  const ongoingLeads = data.leads.filter(
+    (l) => !["Deal Closed", "Deal Cancel"].includes(normalizeStage(l.stage)),
+  ).length;
+  const qualifiedLeads = data.leads.filter(
+    (l) => normalizeStage(l.stage) !== "New Leads",
+  ).length;
+
+  const builderCount = data.operations.developers.length;
+  const activeProjects = data.properties.filter((p) => p.available).length;
+
+  const summaryBlocks = [
+    {
+      key: "Unit Analytics" as const,
+      title: "Unit Inventory Program",
+      Icon: Building2,
+      tint: "mint",
+      rows: [
+        { label: "Remaining", value: remainingUnits },
+        { label: "Sold / Selling", value: soldSellingUnits },
+        { label: "Ongoing", value: ongoingUnits },
+        { label: "Revenue", value: data.permissions.viewFinancials ? unitRevenue.toLocaleString("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }) : "—" },
+      ],
+    },
+    {
+      key: "Client Analytics" as const,
+      title: "Total Client Lead",
+      Icon: UsersRound,
+      tint: "lilac",
+      rows: [
+        { label: "Leads", value: totalLeads },
+        { label: "Closed deals", value: closedDeals },
+        { label: "Ongoing", value: ongoingLeads },
+        { label: "Qualified", value: qualifiedLeads },
+      ],
+    },
+    {
+      key: "Builder Analytics" as const,
+      title: "Builder Inventory",
+      Icon: Landmark,
+      tint: "apricot",
+      rows: [
+        { label: "Builders / Partners", value: builderCount },
+        { label: "Active projects", value: activeProjects },
+      ],
+    },
   ];
   const nextVisit = data.visits.find(
     (v) => v.status === "Scheduled" && Date.parse(v.scheduledAt) >= +now,
@@ -589,12 +645,38 @@ export default function Dashboard() {
           </span>
         </button>
       )}
+      <div className="summary-blocks-grid">
+        {summaryBlocks.map(({ key, title, Icon, tint, rows }) => (
+          <button
+            type="button"
+            className="panel summary-block"
+            key={key}
+            onClick={() => go(key)}
+          >
+            <div className="stat-top">
+              <span className={`stat-icon ${tint}`}>
+                <Icon size={18} strokeWidth={1.75} />
+              </span>
+              <span>{title}</span>
+              <ArrowUpRight size={14} className="summary-block-cta" />
+            </div>
+            <div className="summary-block-rows">
+              {rows.map((r) => (
+                <div className="summary-block-row" key={r.label}>
+                  <small>{r.label}</small>
+                  <b>{r.value}</b>
+                </div>
+              ))}
+            </div>
+          </button>
+        ))}
+      </div>
       <div className="stats-grid">
         {cards.map(({ title, Icon, tint, color }, i) => {
           const value =
-              i === 2 ? visitCount(+start, visitEnd) : count(filtered, i),
+              i === 1 ? visitCount(+start, visitEnd) : count(filtered, i),
             prev =
-              i === 2 ? visitCount(+prevStart, +start) : count(previous, i);
+              i === 1 ? visitCount(+prevStart, +start) : count(previous, i);
           const growth = prev ? ((value - prev) / prev) * 100 : 0;
           const Up = growth >= 0 ? ArrowUpRight : ArrowDownRight;
           return (
@@ -806,7 +888,7 @@ export default function Dashboard() {
           Workspace up to date
         </span>
         <span>
-          Powered by <b>EstateFlow</b>
+          Powered by <b>Equistate</b>
         </span>
       </div>
     </div>

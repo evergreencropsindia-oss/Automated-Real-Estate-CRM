@@ -165,14 +165,14 @@ async function run() {
       "lead.stage",
       {
         id: leadId,
-        stage: "Interested",
+        stage: "Qualified",
         reason: "Buyer confirmed 3 BHK requirement in Baner",
         propertyId,
       },
     );
     assert.equal(m1.status, 200, JSON.stringify(m1.body));
 
-    // Move Interested -> "First Visit" (alias must normalize to "Site visit")
+    // Move Qualified -> "First Visit" (alias must normalize to "Site Visited")
     const m2 = await callJson(
       workspacePost,
       "/api/workspace",
@@ -191,11 +191,11 @@ async function run() {
     )!;
     assert.equal(
       leadAfterAlias.stage,
-      "Site visit",
-      '"First Visit" alias must normalize to stored stage "Site visit"',
+      "Site Visited",
+      '"First Visit" alias must normalize to stored stage "Site Visited"',
     );
 
-    // Move Site visit -> Negotiation
+    // Move Site Visited -> Negotiation
     const m3 = await callJson(
       workspacePost,
       "/api/workspace",
@@ -211,8 +211,8 @@ async function run() {
 
     // -----------------------------------------------------------------------
     // 3. visit.book non-downgrade rule:
-    //    - Booking a visit on Negotiation lead must NOT downgrade to Site visit
-    //    - Booking a visit on a New lead advances it to Site visit + writes StageChanges
+    //    - Booking a visit on Negotiation lead must NOT downgrade to Site Visit Schedule
+    //    - Booking a visit on a New lead advances it to Site Visit Schedule + writes StageChanges
     // -----------------------------------------------------------------------
     const visit1At = new Date(Date.now() + 3600_000).toISOString();
     const negVisit = await callJson(
@@ -234,7 +234,7 @@ async function run() {
     assert.equal(
       leadAfterNegVisit.stage,
       "Negotiation",
-      "visit.book must NOT downgrade a Negotiation lead back to Site visit",
+      "visit.book must NOT downgrade a Negotiation lead back to Site Visit Schedule",
     );
 
     const newLeadRes = await callJson(
@@ -274,29 +274,28 @@ async function run() {
     const newLeadAfterVisit = (await getRows("Leads")).find(
       (l) => Number(l.id) === newLeadId,
     )!;
-    assert.equal(newLeadAfterVisit.stage, "Site visit");
+    assert.equal(newLeadAfterVisit.stage, "Site Visit Schedule");
     const newLeadStageChanges = (await getRows("StageChanges")).filter(
       (sc) => Number(sc.lead_id) === newLeadId,
     );
     assert(
       newLeadStageChanges.some(
         (sc) =>
-          sc.from_stage === "New" &&
-          sc.to_stage === "Site visit" &&
+          sc.from_stage === "New Leads" &&
+          sc.to_stage === "Site Visit Schedule" &&
           sc.reason === "Site visit booked",
       ),
       "visit.book on New lead writes StageChanges row",
     );
-    console.log("PASS: visit.book non-downgrade rule + New -> Site visit auto-advance");
+    console.log("PASS: visit.book non-downgrade rule + New -> Site Visit Schedule auto-advance");
 
     // -----------------------------------------------------------------------
-    // 4. Booked (with unitId) -> Agreement -> Registration -> Deal closed
+    // 4. Booked (with unitId) -> Under Home Loan Finance -> Deal Closed
     // -----------------------------------------------------------------------
     for (const [stage, reason, extra] of [
       ["Booked", "Token cheque received for T1-901", { unitId }],
-      ["Agreement", "Draft sale agreement executed", {}],
-      ["Registration", "Sub-registrar stamp duty paid", {}],
-      ["Deal closed", "Registration completed and keys handed over", {}],
+      ["Under Home Loan Finance", "Draft sale agreement executed", { unitId }],
+      ["Deal Closed", "Registration completed and keys handed over", {}],
     ] as const) {
       const res = await callJson(
         workspacePost,
@@ -311,23 +310,23 @@ async function run() {
     const stageChanges = (await getRows("StageChanges")).filter(
       (sc) => Number(sc.lead_id) === leadId,
     );
-    assert.equal(stageChanges.length, 7);
-    assert.equal(stageChanges[0].to_stage, "Interested");
+    assert.equal(stageChanges.length, 6);
+    assert.equal(stageChanges[0].to_stage, "Qualified");
     assert(
       Number(stageChanges[0].duration_hours) >= 4,
       `expected duration_hours >= 4, got ${stageChanges[0].duration_hours}`,
     );
-    assert.equal(stageChanges[stageChanges.length - 1].to_stage, "Deal closed");
+    assert.equal(stageChanges[stageChanges.length - 1].to_stage, "Deal Closed");
 
     const dealTask = (await getRows("DealTasks")).find(
       (d) => Number(d.lead_id) === leadId,
     )!;
-    assert.equal(dealTask.stage, "Deal closed");
+    assert.equal(dealTask.stage, "Deal Closed");
     assert.equal(dealTask.status, "Closed");
-    console.log("PASS: full 8-stage progression, StageChanges duration_hours, DealTasks.stage sync");
+    console.log("PASS: full stage progression, StageChanges duration_hours, DealTasks.stage sync");
 
     // -----------------------------------------------------------------------
-    // 5. "On hold" handling & report-engine.ts reached() excluding On hold / Cancelled
+    // 5. "Follow up" handling & report-engine.ts reached() excluding Follow up / Deal Cancel
     // -----------------------------------------------------------------------
     const holdLeadRes = await callJson(
       workspacePost,
@@ -351,7 +350,7 @@ async function run() {
       (
         await callJson(workspacePost, "/api/workspace", staffCookie, "lead.stage", {
           id: holdLeadId,
-          stage: "On hold",
+          stage: "Follow up",
           reason: "Buyer travelling abroad for 3 months",
         })
       ).status,
@@ -380,7 +379,7 @@ async function run() {
       (
         await callJson(workspacePost, "/api/workspace", staffCookie, "lead.stage", {
           id: cancelLeadId,
-          stage: "Cancelled",
+          stage: "Deal Cancel",
           lostReason: "Bought competitor project",
           reason: "Bought competitor project",
         })
@@ -390,17 +389,17 @@ async function run() {
 
     const ws = await loadWorkspace(1);
     const report = buildReport(ws, { period: "This month" });
-    const funnelClosed = report.funnel.find((f) => f.stage === "Deal closed")!;
-    const funnelNew = report.funnel.find((f) => f.stage === "New")!;
-    // Only Kavita (Deal closed) reached Deal closed; Suresh (Site visit) reached Site visit;
-    // Priya (On hold) & Vikram (Cancelled) must be excluded from funnel reached()!
+    const funnelClosed = report.funnel.find((f) => f.stage === "Deal Closed")!;
+    const funnelNew = report.funnel.find((f) => f.stage === "New Leads")!;
+    // Only Kavita (Deal Closed) reached Deal Closed; Suresh (Site Visit Schedule) reached that stage;
+    // Priya (Follow up) & Vikram (Deal Cancel) must be excluded from funnel reached()!
     assert.equal(funnelClosed.count, 1);
     assert.equal(
       funnelNew.count,
-      2,
-      "On hold & Cancelled leads must be excluded from ACTIVE_BUYER_STAGES funnel",
+      3,
+      "Only Deal Cancel leads are excluded from the ACTIVE_BUYER_STAGES funnel; Follow up is now an active stage",
     );
-    console.log("PASS: On hold & Cancelled excluded from report-engine funnel reached()");
+    console.log("PASS: Deal Cancel excluded from report-engine funnel reached()");
 
     // -----------------------------------------------------------------------
     // 6. Follow-up lifecycle: schedule, snooze, complete (outcome >= 3 + lastContactAt),

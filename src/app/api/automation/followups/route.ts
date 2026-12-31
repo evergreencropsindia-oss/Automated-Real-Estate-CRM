@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { followUpState } from "@/lib/deal-rules";
+import { normalizeStage } from "@/lib/model";
 import { getRows } from "@/lib/sheets-db";
 import { ensureWorkspace } from "@/lib/workspace";
 import { NextRequest } from "next/server";
@@ -19,7 +20,7 @@ export async function POST(req: NextRequest) {
   const now = new Date();
   const leads = await getRows("Leads");
   const due = leads
-    .filter((l) => l.stage !== "Deal closed" && l.stage !== "Cancelled")
+    .filter((l) => !["Deal Closed", "Deal Cancel"].includes(normalizeStage(l.stage)))
     .map((l) => ({ leadId: Number(l.id), name: l.name, stage: l.stage, ownerId: Number(l.owner_id) || null, nextFollowupAt: l.next_followup_at, state: followUpState(l.next_followup_at, now) }))
     .filter((l) => l.state === "overdue" || l.state === "today");
   return Response.json({ ok: true, overdue: due.filter((d) => d.state === "overdue").length, today: due.filter((d) => d.state === "today").length, items: due.slice(0, 200) });

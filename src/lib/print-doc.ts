@@ -178,14 +178,14 @@ export function renderPrintHtml(doc: PrintDoc, business: BusinessProfile) {
 <div class="sheet ${esc((doc.template || "Classic").toLowerCase())}" style="--green:${green};--deep:${deep};--tint:${tint}"><div class="pad">
   <header class="letterhead">
     <div class="brand">
-      <h1>${esc(business.legalName || business.name || "EstateFlow")}</h1>
+      <h1>${esc(business.legalName || business.name || "Equistate")}</h1>
       ${business.address || business.city ? `<p>${esc([business.address, business.city].filter(Boolean).join(", "))}</p>` : ""}
       ${business.email || business.phone ? `<p>${esc([business.email, business.phone].filter(Boolean).join("  ·  "))}</p>` : ""}
       ${business.website ? `<p>${esc(business.website)}</p>` : ""}
       <div class="ids">${business.rera ? `RERA: <b>${esc(business.rera)}</b>` : ""}</div>
     </div>
     <div class="doc-head">
-      <span class="kicker">${esc(business.name || "EstateFlow")}</span>
+      <span class="kicker">${esc(business.name || "Equistate")}</span>
       <h2>${esc(doc.title)}</h2>
       <div class="no">${esc(doc.number)}</div>
       ${doc.status ? `<div class="badge ${badgeClass(doc.status)}">${esc(doc.status)}</div>` : ""}
@@ -239,11 +239,11 @@ export function renderPrintHtml(doc: PrintDoc, business: BusinessProfile) {
 
   ${doc.showSignature === false ? "" : `<div class="sign">
     <div class="box"><div class="line">Received by (signature &amp; date)</div></div>
-    <div class="box right"><div class="line">For ${esc(business.legalName || business.name || "EstateFlow")}<br/>${doc.signatureName ? `<b>${esc(doc.signatureName)}</b><br/>` : ""}<span style="font-weight:400;color:#6f7f68">Authorised signatory</span></div></div>
+    <div class="box right"><div class="line">For ${esc(business.legalName || business.name || "Equistate")}<br/>${doc.signatureName ? `<b>${esc(doc.signatureName)}</b><br/>` : ""}<span style="font-weight:400;color:#6f7f68">Authorised signatory</span></div></div>
   </div>`}
 
   <footer class="foot">
-    <span>${esc(doc.footerNote || business.name || "EstateFlow")} · ${esc(doc.title)} ${esc(doc.number)}</span>
+    <span>${esc(doc.footerNote || business.name || "Equistate")} · ${esc(doc.title)} ${esc(doc.number)}</span>
     <span>Computer-generated document — valid without a physical signature</span>
     <span>Page 1 of 1</span>
   </footer>

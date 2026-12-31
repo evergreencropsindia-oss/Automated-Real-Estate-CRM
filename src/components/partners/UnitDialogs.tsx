@@ -26,6 +26,7 @@ import {
   CATEGORY_TYPES,
   dateLabel,
   money,
+  normalizeStage,
   PROPERTY_CATEGORIES,
   type PaymentMilestone,
 } from "@/lib/model";
@@ -108,7 +109,7 @@ export function UnitActionModal({
   const openLeads = useMemo(
     () =>
       data.leads.filter(
-        (l) => !["Deal closed", "Cancelled"].includes(l.stage),
+        (l) => !["Deal Closed", "Deal Cancel"].includes(normalizeStage(l.stage)),
       ),
     [data.leads],
   );

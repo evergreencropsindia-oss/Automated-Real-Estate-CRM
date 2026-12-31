@@ -7,7 +7,6 @@ import {
   Flag,
   MapPin,
   MessageSquare,
-  PauseCircle,
   Plus,
   XCircle,
 } from "lucide-react";
@@ -68,8 +67,7 @@ export function StageStepper({
   onSelectStage?: (stage: string) => void;
 }) {
   const norm = normalizeStage(lead.stage);
-  const cancelled = norm === "Cancelled";
-  const onHold = norm === "On hold";
+  const cancelled = norm === "Deal Cancel";
   const current = ACTIVE_BUYER_STAGES.indexOf(norm as never);
 
   const latestTo = (stage: string) =>
@@ -90,7 +88,7 @@ export function StageStepper({
           const exited = latestFrom(s);
           const reached = !!entered;
           const state =
-            cancelled || onHold
+            cancelled
               ? reached
                 ? "done"
                 : "todo"
@@ -102,7 +100,7 @@ export function StageStepper({
           const dur = formatDurationHours(exited?.durationHours);
           const ts = entered?.createdAt
             ? dateLabel(entered.createdAt)
-            : s === "New"
+            : s === "New Leads"
               ? dateLabel(lead.createdAt)
               : "";
           return (
@@ -136,15 +134,11 @@ export function StageStepper({
           );
         })}
       </ol>
-      {(cancelled || onHold) && (
+      {cancelled && (
         <div
-          className={`stepper-exit-badge inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs mt-1 border ${
-            cancelled
-              ? "cancelled bg-[#fff4ed] text-[#a46447] border-[#ecdbce]"
-              : "on-hold bg-[#fbefdc] text-[#8d6124] border-[#eedab5]"
-          }`}
+          className="stepper-exit-badge inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs mt-1 border cancelled bg-[#fff4ed] text-[#a46447] border-[#ecdbce]"
         >
-          {cancelled ? <XCircle size={13} /> : <PauseCircle size={13} />}
+          <XCircle size={13} />
           <span>
             <b>{stageLabel(norm)}</b>
             {(lead.lostReason || lostReason) && ` — ${lead.lostReason || lostReason}`}
@@ -181,7 +175,7 @@ export default function LeadTimeline({
   const extra = data.operations.leadExtras[id];
   const changes = data.stageChanges.filter((s) => s.leadId === id);
   const normStage = normalizeStage(lead.stage);
-  const closedOrCancelled = normStage === "Cancelled" || normStage === "Deal closed";
+  const closedOrCancelled = normStage === "Deal Cancel" || normStage === "Deal Closed";
   const nowDate = new Date(data.now);
 
   const leadFollowUps = data.followUps.filter((f) => f.leadId === id);

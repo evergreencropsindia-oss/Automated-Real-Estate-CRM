@@ -31,7 +31,7 @@ export default function TasksPage() {
           return <tr key={d.id}>
             <td><code className="task-code">{d.code}</code></td>
             <td><div className="person-cell"><Avatar name={l?.name || d.title} color={l?.color} size={26} /><span><b>{l?.name || d.title}</b><small>{l?.location || `Lead #${d.leadId}`}</small></span></div></td>
-            <td>{m?.name || "Unassigned"}</td><td><span className={`finance-status ${d.stage === "Deal closed" ? "positive" : "neutral-status"}`}><i />{d.stage}</span></td>
+            <td>{m?.name || "Unassigned"}</td><td><span className={`finance-status ${d.stage === "Deal Closed" ? "positive" : "neutral-status"}`}><i />{d.stage}</span></td>
             <td>{data.permissions.manageTasks ? <select aria-label={`Status of ${d.code}`} className="inline-select" value={d.status} disabled={busy} onChange={(e) => act("deal.status", { id: d.id, status: e.target.value })}>{["Open", "In progress", "Closed"].map((x) => <option key={x}>{x}</option>)}</select> : <span className="finance-status warning"><i />{d.status}</span>}</td>
             <td className="num">{d.dueAt ? new Date(d.dueAt).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "—"}</td>
             <td>{l && <button className="text-action" onClick={() => openLead(l.id)}>Open lead <ArrowUpRight size={11} /></button>}</td>

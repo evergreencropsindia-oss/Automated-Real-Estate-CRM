@@ -172,9 +172,9 @@ export async function receiveReply(
     profile.budget &&
     profile.location &&
     profile.beds &&
-    lead.stage === "New"
+    lead.stage === "New Leads"
   ) {
-    updates.stage = "Interested";
+    updates.stage = "Qualified";
   }
 
   const updated = (await updateLead(lead.id, updates)) ?? {
@@ -353,7 +353,7 @@ export async function runFollowups(): Promise<{
       (l) =>
         l.consent &&
         !l.demo &&
-        !["Deal closed", "Cancelled", "On hold"].includes(normalizeStage(l.stage)),
+        !["Deal Closed", "Deal Cancel"].includes(normalizeStage(l.stage)),
     );
     for (const lead of candidates
       .filter((l) => due(l, prefs.followupDays))
@@ -411,7 +411,7 @@ export async function capture(input: {
     email,
     phone,
     source: input.source,
-    stage: "New",
+    stage: "New Leads",
     budget: Math.max(0, Number(input.budget) || 0),
     location: input.location || "",
     beds: Math.max(0, Number(input.beds) || 0),

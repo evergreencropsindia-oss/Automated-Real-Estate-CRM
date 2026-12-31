@@ -221,14 +221,14 @@ async function run() {
     // -----------------------------------------------------------------------
     // 1. normalizeStage("Negotiation & Offer") + legacy stage aliases
     // -----------------------------------------------------------------------
-    assert.equal(stageLabel("Site visit"), "First Visit");
-    assert.equal(normalizeStage("First Visit"), "Site visit");
-    assert.equal(normalizeStage("Revisit & Shortlist"), "Site visit");
+    assert.equal(stageLabel("Booked"), "Yes/No (Booked)");
+    assert.equal(normalizeStage("First Visit"), "Site Visited");
+    assert.equal(normalizeStage("Revisit & Shortlist"), "Site Visited");
     assert.equal(normalizeStage("Negotiation & Offer"), "Negotiation");
     assert.equal(normalizeStage("Booking & Token"), "Booked");
-    assert.equal(normalizeStage("Loan & Documentation"), "Agreement");
-    assert.equal(normalizeStage("Agreement & Registration"), "Registration");
-    assert.equal(normalizeStage("Lost / cancelled"), "Cancelled");
+    assert.equal(normalizeStage("Loan & Documentation"), "Under Home Loan Finance");
+    assert.equal(normalizeStage("Agreement & Registration"), "Under Home Loan Finance");
+    assert.equal(normalizeStage("Lost / cancelled"), "Deal Cancel");
 
     const aliasLeadId = (
       await callJson(workspacePost, "/api/workspace", adminCookie, "lead.add", {

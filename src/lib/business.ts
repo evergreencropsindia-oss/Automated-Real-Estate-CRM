@@ -229,7 +229,7 @@ export async function assignableTeam(location = ""): Promise<MemberRow[]> {
   const allLeads = await listLeads();
   const counts = new Map<number, number>();
   for (const lead of allLeads) {
-    if (!["Deal closed", "Cancelled", "On hold"].includes(normalizeStage(lead.stage))) {
+    if (!["Deal Closed", "Deal Cancel"].includes(normalizeStage(lead.stage))) {
       counts.set(lead.memberId, (counts.get(lead.memberId) ?? 0) + 1);
     }
   }

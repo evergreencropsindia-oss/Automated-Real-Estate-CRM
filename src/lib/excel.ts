@@ -13,7 +13,7 @@ export const moneyCell = (n: number | null | undefined) => (typeof n === "number
 
 export async function buildWorkbook(meta: { company: string; report: string; scope: string; generatedBy: string; financial: boolean }, sheets: Sheet[]) {
   const wb = new ExcelJS.Workbook();
-  wb.creator = "EstateFlow CRM";
+  wb.creator = "Equistate CRM";
   wb.created = new Date();
   wb.properties.date1904 = false;
   for (const sheet of sheets) {

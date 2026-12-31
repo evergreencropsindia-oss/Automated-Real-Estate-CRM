@@ -63,6 +63,9 @@ import {
   type Page,
 } from "./context";
 import Dashboard from "./Dashboard";
+import BuilderAnalytics from "./analytics/BuilderAnalytics";
+import ClientAnalytics from "./analytics/ClientAnalytics";
+import UnitAnalytics from "./analytics/UnitAnalytics";
 import Dialogs from "./Dialogs";
 import DocumentVaultPage from "./finance/DocumentVault";
 import BillingPage from "./operations/Billing";
@@ -88,6 +91,9 @@ import {
 
 const icons: Record<Page, LucideIcon> = {
   Dashboard: LayoutDashboard,
+  "Unit Analytics": KeyRound,
+  "Client Analytics": Contact,
+  "Builder Analytics": Handshake,
   Clients: Contact,
   "Lead inbox": Inbox,
   "Property inventory": Building2,
@@ -412,10 +418,13 @@ export default function CRM({ initial }: { initial: Workspace }) {
           <button
             className="brand"
             onClick={() => go("Dashboard")}
-            aria-label="EstateFlow dashboard"
+            aria-label="Equistate dashboard"
           >
-            <img src="/estateflow.svg" alt="" />
-            <span>EstateFlow</span>
+            <img src="/equistate.svg" alt="" />
+            <span className="brand-text">
+              <span className="brand-name">Equistate</span>
+              <small className="brand-tagline">Estate &amp; Equity Solution</small>
+            </span>
           </button>
           <button
             className="workspace-switch"
@@ -627,6 +636,12 @@ export default function CRM({ initial }: { initial: Workspace }) {
           <main className="main-content" key={activePage}>
             {activePage === "Dashboard" ? (
               <Dashboard />
+            ) : activePage === "Unit Analytics" ? (
+              <UnitAnalytics />
+            ) : activePage === "Client Analytics" ? (
+              <ClientAnalytics />
+            ) : activePage === "Builder Analytics" ? (
+              <BuilderAnalytics />
             ) : activePage === "Clients" ? (
               <ClientsPage />
             ) : activePage === "Lead inbox" ? (

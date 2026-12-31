@@ -20,7 +20,7 @@ export async function register() {
       await runFollowups();
     } catch {
       console.warn(
-        "EstateFlow: follow-up worker will retry on its next interval.",
+        "Equistate: follow-up worker will retry on its next interval.",
       );
     } finally {
       running = false;

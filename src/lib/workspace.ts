@@ -74,6 +74,6 @@ export async function eligibleLeads(): Promise<LeadRow[]> {
   return leads.filter(
     (l) =>
       l.consent &&
-      !["Deal closed", "Cancelled", "On hold"].includes(normalizeStage(l.stage)),
+      !["Deal Closed", "Deal Cancel"].includes(normalizeStage(l.stage)),
   );
 }

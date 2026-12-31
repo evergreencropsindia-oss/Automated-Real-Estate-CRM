@@ -16,10 +16,12 @@ import {
 } from "lucide-react";
 import {
   CATEGORY_TYPES,
+  normalizeStage,
   PROPERTY_CATEGORIES,
   type PaymentMilestone,
 } from "@/lib/model";
 import { inr } from "@/lib/finance-model";
+import { isValidRegistration } from "@/lib/rera-import";
 import { UNIT_STATUSES, type UnitStatus } from "@/lib/units-model";
 import {
   computeUnitListPrice,
@@ -70,8 +72,7 @@ export default function AddPropertyWizard({
   const [price, setPrice] = useState("");
   const [area, setArea] = useState("");
   const [carpetArea, setCarpetArea] = useState("");
-  const [beds, setBeds] = useState("2");
-  const [baths, setBaths] = useState("2");
+  const [beds] = useState("2");
   const [description, setDescription] = useState("");
   const [imagePreset, setImagePreset] = useState<string>(
     PROPERTY_PRESET_IMAGES[0],
@@ -379,7 +380,7 @@ export default function AddPropertyWizard({
 
   const openLeads = useMemo(
     () =>
-      data.leads.filter((l) => !["Deal closed", "Cancelled"].includes(l.stage)),
+      data.leads.filter((l) => !["Deal Closed", "Deal Cancel"].includes(normalizeStage(l.stage))),
     [data.leads],
   );
 
@@ -479,7 +480,7 @@ export default function AddPropertyWizard({
         possession: possession.trim(),
         price: Number(price) || 0,
         beds: Number(beds) || 0,
-        baths: Number(baths) || 0,
+        baths: 2,
         area: Number(area) || 0,
         carpetArea: Number(carpetArea) || 0,
         description: description.trim(),
@@ -609,15 +610,6 @@ export default function AddPropertyWizard({
                 />
               </label>
               <label className="field">
-                Project grouping name
-                <input
-                  maxLength={160}
-                  placeholder="Defaults to property name"
-                  value={projectName}
-                  onChange={(e) => setProjectName(e.target.value)}
-                />
-              </label>
-              <label className="field">
                 Locality / Neighborhood <em>*</em>
                 <input
                   required
@@ -658,7 +650,16 @@ export default function AddPropertyWizard({
                   placeholder="e.g. P52100047656"
                   value={reraNumber}
                   onChange={(e) => setReraNumber(e.target.value)}
+                  aria-invalid={
+                    reraNumber.trim() !== "" && !isValidRegistration(reraNumber)
+                  }
                 />
+                {reraNumber.trim() !== "" && !isValidRegistration(reraNumber) && (
+                  <small className="field-error">
+                    Enter a valid MahaRERA number (P followed by 11 digits, e.g.
+                    P52100012345).
+                  </small>
+                )}
               </label>
               <label className="field">
                 Phase
@@ -748,38 +749,6 @@ export default function AddPropertyWizard({
                   }}
                 />
               </label>
-              {category === "Residential" && (
-                <>
-                  <label className="field">
-                    Default bedrooms
-                    <input
-                      type="number"
-                      min="0"
-                      max="30"
-                      value={beds}
-                      onChange={(e) => {
-                        const nextBeds = e.target.value;
-                        setBeds(nextBeds);
-                        const nextDefaults = buildStep1Defaults({
-                          beds: nextBeds,
-                        });
-                        syncUntouchedUnits(floors, nextDefaults);
-                        syncTemplateFromDefaults(nextDefaults);
-                      }}
-                    />
-                  </label>
-                  <label className="field">
-                    Default bathrooms
-                    <input
-                      type="number"
-                      min="0"
-                      max="30"
-                      value={baths}
-                      onChange={(e) => setBaths(e.target.value)}
-                    />
-                  </label>
-                </>
-              )}
             </div>
 
             <div className="wizard-section-title">

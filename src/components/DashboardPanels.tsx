@@ -2,7 +2,7 @@
 import { useMemo } from "react";
 import {
   AlertTriangle, ArrowRight, ArrowUpRight, BadgeCheck, Building2, CircleDollarSign,
-  Clock3, HandCoins, Handshake, Layers3, PauseCircle, ReceiptIndianRupee, Store, TrendingUp, Wallet,
+  Clock3, HandCoins, Handshake, Layers3, ReceiptIndianRupee, Store, TrendingUp, Wallet,
 } from "lucide-react";
 import {
   ACTIVE_BUYER_STAGES,
@@ -143,10 +143,9 @@ export function SalesPanels() {
   const now = new Date(data.now);
   const monthStart = +periodStart("This month", now);
   const leads = data.leads;
-  const open = leads.filter((l) => !["Deal closed", "Cancelled", "On hold"].includes(normalizeStage(l.stage)));
-  const onHold = leads.filter((l) => normalizeStage(l.stage) === "On hold");
-  const closed = leads.filter((l) => normalizeStage(l.stage) === "Deal closed");
-  const cancelled = leads.filter((l) => normalizeStage(l.stage) === "Cancelled");
+  const open = leads.filter((l) => !["Deal Closed", "Deal Cancel"].includes(normalizeStage(l.stage)));
+  const closed = leads.filter((l) => normalizeStage(l.stage) === "Deal Closed");
+  const cancelled = leads.filter((l) => normalizeStage(l.stage) === "Deal Cancel");
   const bookings = data.operations.quotations.filter((q) => ["Accepted", "Invoiced"].includes(q.status));
   const monthBookings = bookings.filter((q) => Date.parse(q.updatedAt || q.createdAt) >= monthStart);
   const saleValue = bookings.reduce((n, q) => n + q.propertyValue, 0);
@@ -187,8 +186,7 @@ export function SalesPanels() {
         <div className="dash-sales-foot">
           <span><TrendingUp size={13} />Weighted pipeline <b>{m(weighted)}</b></span>
           <span><Clock3 size={13} />Visit → close <b>{conv(closed.length, visitReached || visitsDone || closed.length)}%</b></span>
-          <span><PauseCircle size={13} />On hold <b>{onHold.length}</b></span>
-          <span className={cancelled.length ? "warn" : ""}><AlertTriangle size={13} />{stageLabel("Cancelled")} <b>{cancelled.length}</b></span>
+          <span className={cancelled.length ? "warn" : ""}><AlertTriangle size={13} />{stageLabel("Deal Cancel")} <b>{cancelled.length}</b></span>
         </div>
         <button className="dash-fin-link" onClick={() => go("Sales pipeline")}><Layers3 size={13} />Open the pipeline<ArrowRight size={12} /></button>
       </section>

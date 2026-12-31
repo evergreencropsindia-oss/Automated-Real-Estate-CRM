@@ -35,7 +35,7 @@ export async function openDealTask(
     leadId: lead.id,
     clientId: lead.clientId ?? null,
     assigneeId: lead.memberId,
-    stage: lead.stage || "New",
+    stage: lead.stage || "New Leads",
     title: `Deal file — ${lead.name}`,
     status: "Open",
     priority: "Normal",

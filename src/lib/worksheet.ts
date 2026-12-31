@@ -17,7 +17,7 @@ export function buildWorksheet(member:Member,input:WorksheetInput):WorksheetSumm
   const applications=input.applications.filter(a=>a.status!=="Draft"&&a.status!=="Disbursed");
   const quotations=input.quotations.filter(q=>q.status==="Draft"||q.status==="Shared");
   const lines=tasks.slice(0,5).map((t,i)=>`${i+1}. ${short(t.title)}${t.priority==="High"?" (priority)":""}`);
-  const parts=[`Good morning ${member.name.split(" ")[0]}, here is your EstateFlow work sheet for ${input.date}.`,`Pending tasks: ${tasks.length}. Site visits: ${visits.length}. Unread leads: ${newLeads.length}.`];
+  const parts=[`Good morning ${member.name.split(" ")[0]}, here is your Equistate work sheet for ${input.date}.`,`Pending tasks: ${tasks.length}. Site visits: ${visits.length}. Unread leads: ${newLeads.length}.`];
   if(lines.length)parts.push(`Top priorities:\n${lines.join("\n")}`);
   if(applications.length)parts.push(`Loan files in progress: ${applications.length}.`);
   if(quotations.length)parts.push(`Quotations awaiting action: ${quotations.length}.`);

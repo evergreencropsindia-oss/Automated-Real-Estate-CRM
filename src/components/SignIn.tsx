@@ -23,8 +23,11 @@ export default function SignIn({ ready }: { ready: boolean }) {
         </div>
         <div className="signin-form">
           <div className="brand">
-            <img src="/estateflow.svg" alt="" />
-            <span>EstateFlow</span>
+            <img src="/equistate.svg" alt="" />
+            <span className="brand-text">
+              <span className="brand-name">Equistate</span>
+              <small className="brand-tagline">Estate &amp; Equity Solution</small>
+            </span>
           </div>
           <span className="large-icon mint">
             <LockKeyhole size={20} />

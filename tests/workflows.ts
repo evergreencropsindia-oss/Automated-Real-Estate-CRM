@@ -96,7 +96,7 @@ async function run() {
     assert.equal(updated.beds, 3);
     assert.equal(updated.area, 2000);
     assert.equal(updated.location, "Whitefield");
-    assert.equal(updated.stage, "Interested");
+    assert.equal(updated.stage, "Qualified");
 
     const matched = matches(updated, await listProperties());
     assert(matched.some((p) => p.name === "Palm Grove Villas"));

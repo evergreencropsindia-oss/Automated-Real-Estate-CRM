@@ -11,8 +11,8 @@ export type StageCheck = { ok: true } | { ok: false; error: string };
 
 /**
  * Forward moves are always allowed. Backward moves need a reason of at least
- * 3 characters. Cancelled needs a lost reason. On hold needs a short reason.
- * Closed/cancelled/on-hold leads can only be re-opened by an explicit reason too.
+ * 3 characters. Deal Cancel needs a lost reason. Booked (Yes/No) needs a reason too.
+ * Closed/cancelled leads can only be re-opened by an explicit reason too.
  */
 export function checkStageMove(from: string, to: string, reason: string, opts: { unitId?: string; lostReason?: string } = {}): StageCheck {
   const fromNorm = normalizeStage(from);
@@ -22,16 +22,17 @@ export function checkStageMove(from: string, to: string, reason: string, opts: {
   const fi = TIMELINE_STAGES.indexOf(fromNorm as never);
   const ti = TIMELINE_STAGES.indexOf(toNorm as never);
   const r = reason.trim();
-  if (toNorm === "Cancelled") {
+  if (toNorm === "Deal Cancel") {
     return (opts.lostReason || r).trim().length >= 3 ? { ok: true } : { ok: false, error: "Add a lost reason before cancelling this lead." };
   }
-  if (toNorm === "On hold") {
-    return r.length >= 3 ? { ok: true } : { ok: false, error: "Add a reason before placing this lead on hold." };
+  if (toNorm === "Booked") {
+    if (!opts.unitId) return { ok: false, error: `Link a unit before moving to ${toNorm}.` };
+    return r.length >= 3 ? { ok: true } : { ok: false, error: "Add a reason for the Yes/No booking decision." };
   }
-  if (["Booked", "Agreement", "Registration"].includes(toNorm) && !opts.unitId) {
+  if (toNorm === "Under Home Loan Finance" && !opts.unitId) {
     return { ok: false, error: `Link a unit before moving to ${toNorm}.` };
   }
-  const backward = fromNorm === "Cancelled" || fromNorm === "On hold" || (fi !== -1 && ti !== -1 && ti < fi);
+  const backward = fromNorm === "Deal Cancel" || (fi !== -1 && ti !== -1 && ti < fi);
   if (backward && r.length < 3) return { ok: false, error: "Moving a lead backward needs a short reason." };
   return { ok: true };
 }

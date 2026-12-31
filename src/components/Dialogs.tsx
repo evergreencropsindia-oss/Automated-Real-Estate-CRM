@@ -745,6 +745,8 @@ export default function Dialogs() {
               defaultValue={client?.phone}
               placeholder="+91 98765 43210"
               maxLength={25}
+              pattern="^(\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}$"
+              title="Enter a 10-digit mobile number, e.g. +91 98765 43210"
             />
           </label>
           <label className="field">
@@ -924,6 +926,8 @@ export default function Dialogs() {
               name="phone"
               placeholder="+91 98765 43210"
               maxLength={25}
+              pattern="^(\+?91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}$"
+              title="Enter a 10-digit mobile number, e.g. +91 98765 43210"
             />
           </label>
           <label className="field">
@@ -1383,7 +1387,7 @@ export default function Dialogs() {
   return (
     <Modal
       title="Help & support"
-      subtitle="A quick guide to your EstateFlow workspace."
+      subtitle="A quick guide to your Equistate workspace."
       onClose={close}
     >
       <div className="modal-body help-content">

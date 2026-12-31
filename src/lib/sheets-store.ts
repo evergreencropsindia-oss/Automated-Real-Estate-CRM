@@ -845,7 +845,7 @@ export function rowToLead(
     email: (r.email || "").trim().toLowerCase(),
     phone: r.phone || "",
     source: r.source || "Website",
-    stage: normalizeStage(r.stage || "New"),
+    stage: normalizeStage(r.stage || "New Leads"),
     budget: numVal(r.budget, 0),
     location: r.location || r.property_interest || "",
     beds: numVal(r.beds, 0),
@@ -1136,7 +1136,7 @@ export function rowToDealTask(r: Record<string, string>, idx = 0): DealTaskRow {
     leadId: numVal(r.lead_id, 0),
     clientId: intOrNull(r.client_id),
     assigneeId: intOrNull(r.assignee_id),
-    stage: r.stage || "New",
+    stage: r.stage || "New Leads",
     title: r.title || "",
     status: r.status || "Open",
     priority: r.priority || "Normal",
@@ -4746,7 +4746,7 @@ async function openDealTaskForLead(
     leadId: lead.id,
     clientId: lead.clientId ?? null,
     assigneeId: lead.memberId,
-    stage: lead.stage || "New",
+    stage: lead.stage || "New Leads",
     title: `Deal file — ${lead.name}`,
     status: "Open",
     priority: "Normal",
@@ -4800,7 +4800,7 @@ async function resolveOrCreateBuyerLead(input: {
       email: client.email,
       phone: client.phone,
       source: client.source || "Manual",
-      stage: "New",
+      stage: "New Leads",
       budget: client.budget,
       location: client.location,
       beds: client.beds,
@@ -5738,10 +5738,7 @@ export async function syncUnitStatusAtomic(input: {
       const prevStage = normalizeStage(lead.stage);
       const bookedIdx = STAGES.indexOf("Booked");
       const prevIdx = STAGES.indexOf(prevStage as (typeof STAGES)[number]);
-      if (
-        prevStage === "On hold" ||
-        (prevIdx !== -1 && prevIdx < bookedIdx)
-      ) {
+      if (prevIdx !== -1 && prevIdx < bookedIdx) {
         await updateRowById("Leads", String(lead.id), {
           stage: "Booked",
           stage_updated_at: now,
@@ -5801,15 +5798,15 @@ export async function syncUnitStatusAtomic(input: {
 
         if (sold.buyerLeadId) {
           const lead = await findLeadById(sold.buyerLeadId);
-          if (lead && normalizeStage(lead.stage) !== "Deal closed") {
+          if (lead && normalizeStage(lead.stage) !== "Deal Closed") {
             await updateRowById("Leads", String(lead.id), {
-              stage: "Deal closed",
+              stage: "Deal Closed",
               stage_updated_at: now,
             });
             await createStageChange({
               leadId: lead.id,
               fromStage: lead.stage,
-              toStage: "Deal closed",
+              toStage: "Deal Closed",
               reason: `Unit ${sold.unitNo} marked Sold from Buyer Client workspace`,
               actorId: input.actorId ?? null,
               propertyId: sold.propertyId,
@@ -5922,13 +5919,13 @@ export async function syncUnitStatusAtomic(input: {
         unit_id: input.unitId,
         booking_date: now,
         closed_at: now,
-        stage: "Deal closed",
+        stage: "Deal Closed",
         stage_updated_at: now,
       });
       await createStageChange({
         leadId: lead.id,
         fromStage: prevStage,
-        toStage: "Deal closed",
+        toStage: "Deal Closed",
         reason: `Unit ${curUnit.unitNo} sold directly from Buyer Client workspace`,
         actorId: input.actorId ?? null,
         propertyId: propertyId > 0 ? propertyId : null,
@@ -6293,7 +6290,7 @@ export async function createPropertyWithUnits(
 
             if (buyer.lead) {
               const targetStage =
-                u.status === "Sold" ? "Deal closed" : "Booked";
+                u.status === "Sold" ? "Deal Closed" : "Booked";
               leadUpdatesById.set(String(buyer.lead.id), {
                 active_unit_id: unitId,
                 unit_id: unitId,
