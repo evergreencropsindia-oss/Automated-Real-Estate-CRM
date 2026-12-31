@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useMemo, useState } from "react";
+import LaptopImagePicker from "../LaptopImagePicker";
 import {
   ArrowLeft,
   ArrowRight,
@@ -956,6 +957,11 @@ export default function AddPropertyWizard({
                   </label>
                 ))}
               </div>
+              <LaptopImagePicker
+                value={imagePreset}
+                onChange={(val) => setImagePreset(val || PROPERTY_PRESET_IMAGES[0])}
+                label="Or upload photo from laptop"
+              />
             </div>
           </div>
         )}
